@@ -42,7 +42,9 @@ void power_off(void)
 {
 //     /* USB inserted or EXTON1 */
 //     pmu_set_wake_condition(/*TODO*/);
+#ifndef IPOD_NANO5G
     button_restart_wheel();
+#endif
     pmu_enter_standby();
     while(1);
 }
@@ -54,6 +56,13 @@ void power_off(void)
  * the OS at the logo until it is reached) */
 #define USB_LIMIT_LOW_BATTERY_MV    3450
 
+#ifdef IPOD_NANO5G
+void usb_charging_maxcurrent_change(int maxcurrent)
+{
+    pmu_set_usblimit(maxcurrent < 100 ? 0 :
+                     maxcurrent >= 500 ? 500 : 100);
+}
+#else
 void usb_charging_maxcurrent_change(int maxcurrent)
 {
 //     bool suspend_charging = (maxcurrent < 100);
@@ -66,11 +75,17 @@ void usb_charging_maxcurrent_change(int maxcurrent)
     pmu_set_usblimit(fast_charging);
 }
 #endif
+#endif
 
 unsigned int power_input_status(void)
 {
     unsigned int status = POWER_INPUT_NONE;
+#ifdef IPOD_NANO5G
+    /* External power is a PMU input even when the USB stack is disabled */
+    if (pmu_usb_present())
+#else
     if (usb_detect() == USB_INSERTED)
+#endif
         status |= POWER_INPUT_USB_CHARGER;
     if (pmu_firewire_present())
         status |= POWER_INPUT_MAIN_CHARGER;
@@ -79,6 +94,9 @@ unsigned int power_input_status(void)
 
 bool charging_state(void)
 {
+#ifdef IPOD_NANO5G
+    return pmu_charging_state() == PMU_CHARGER_CHARGING;
+#endif
     /* No input means not charging. 0x05 bits 1..2: charger running */
     if (power_input_status() == POWER_INPUT_NONE)
         return false;

@@ -6,6 +6,12 @@
 #                     \/            \/     \/    \/            \/
 #
 
+# The font-delivered nano5g loader has a strict size budget and no scheduler.
+# Build its selected Rockbox sources with the dedicated freestanding runtime.
+ifeq ($(MODELNAME):$(filter -DBOOTLOADER,$(EXTRA_DEFINES)),ipodnano5g:-DBOOTLOADER)
+include $(ROOTDIR)/bootloader/ipodnano5g/bootloader.make
+else
+
 include $(TOOLSDIR)/functions.make
 
 DEFINES = -DROCKBOX -DMEMORYSIZE=$(MEMORYSIZE) $(TARGET) \
@@ -550,3 +556,5 @@ endif
 
 reconf:
 	$(SILENT$)$(TOOLSDIR)/configure $(CONFIGURE_OPTIONS)
+
+endif # ipodnano5g bootloader

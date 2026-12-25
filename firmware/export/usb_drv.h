@@ -160,4 +160,9 @@ int usb_drv_batch_stop(void);
     S \
 }
 
+#if defined(HAVE_USB_CHARGING_SUSPEND) && CONFIG_USBOTG == USBOTG_DESIGNWARE
+/* Status at the last suspend/resume/reset interrupt, no MMIO access here. */
+void usb_drv_get_suspend_debug(unsigned *status, unsigned *event);
+#endif
+
 #endif /* _USB_DRV_H */

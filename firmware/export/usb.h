@@ -117,7 +117,8 @@ enum
     USB_TRANSFER_COMPLETION, /* Event */
     USB_NOTIFY_SET_ADDR,     /* Event */
     USB_NOTIFY_SET_CONFIG,   /* Event */
-    USB_NOTIFY_BUS_RESET,    /* Event */
+    USB_NOTIFY_BUS_RESET,    /* Event; data=1 if protocol reset already ran in IRQ */
+    USB_NOTIFY_SUSPEND,      /* Event - data is true on suspend, false on wake */
     USB_NOTIFY_CLASS_DRIVER, /* Event - notify_event() of specified class driver */
 #endif
 #ifdef USB_FIREWIRE_HANDLING
@@ -243,6 +244,10 @@ void usb_clear_pending_transfer_completion_events(void);
  * functions and not this function.
  * for USB_NOTIFY_CLASS_DRIVER, use usb_signal_class_notify() instead */
 void usb_signal_notify(long id, intptr_t data);
+#ifdef HAVE_USB_WALL_CHARGER_DETECT
+/* Called only with the USB PHY and controller clocks enabled. */
+bool usb_charger_detect(void);
+#endif
 
 /* wrapper for usb_signal_notify(USB_NOTIFY_CLASS_DRIVER)
  * class_num: target driver. USB_DRIVER_*

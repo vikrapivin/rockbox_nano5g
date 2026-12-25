@@ -426,6 +426,7 @@ Lyre prototype 1 */
 #define RTC_X1600    28 /* Ingenic X1600 */
 #define RTC_ATJ213X  29
 #define RTC_RBVP     30 /* Rockbox virtual platform */
+#define RTC_NANO5G   31 /* Nano 5G PMU binary calendar */
 
 /* USB On-the-go */
 #define USBOTG_M66591   6591 /* M:Robe 500 */
@@ -490,6 +491,8 @@ Lyre prototype 1 */
 #include "config/ipodnano3g.h"
 #elif defined(IPOD_NANO4G)
 #include "config/ipodnano4g.h"
+#elif defined(IPOD_NANO5G)
+#include "config/ipodnano5g.h"
 #elif defined(IPOD_6G)
 #include "config/ipod6g.h"
 #elif defined(GIGABEAT_F)

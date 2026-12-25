@@ -77,13 +77,22 @@
 #include "ftl-target.h"
 #ifndef BOOTLOADER
 #include "button.h"
-#endif
-#if !defined(BOOTLOADER) || defined(NAND_BL_FTL_WRITE)
 #include "powermgmt.h"
 #endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+
+/* 1 in a build that may write, the builds nand-nano4g.c calls NAND_WRITES:
+ * the firmware with NAND_FTL_WRITE, a bootloader with NAND_BL_FTL_WRITE, and
+ * every nano 4G build. A read-only bootloader mounts with ftl_writable
+ * false, so the maintenance a read would trigger is not compiled in. */
+#if defined(IPOD_NANO4G) || defined(NAND_BL_FTL_WRITE) \
+    || (defined(NAND_FTL_WRITE) && !defined(BOOTLOADER))
+#define FTL_WRITES 1
+#else
+#define FTL_WRITES 0
+#endif
 
 #define FTL_MAX_BANKS       4
 /* Generous: an 8 GB part has 3904 superblocks of 512 pages */
@@ -290,6 +299,13 @@ static uint16_t ftl_readcount[FTL_SIDE_BYTES / 2];
 static uint8_t ftl_stats[NAND_MAX_PAGE_SIZE] STORAGE_ALIGN_ATTR;
 static uint32_t ftl_vfl_usn;    /* cross-bank VFL context update counter */
 static uint8_t ftl_vfl_page[NAND_MAX_PAGE_SIZE] STORAGE_ALIGN_ATTR;
+/* A stored context copy counts as good when its first bytes read back:
+ * the nano 5G compares 0x6e0 of them, the nano 4G all of the context */
+#if defined(IPOD_NANO4G)
+#define FTL_VFL_CXT_COMPARE sizeof(struct ftl_vfl_cxt)
+#elif defined(IPOD_NANO5G)
+#define FTL_VFL_CXT_COMPARE 0x6e0
+#endif
 static uint32_t ftl_ctrl_idx;   /* which of ftl_ctrl[] is being written */
 static uint32_t ftl_ctrl_v;     /* next free page in it */
 static uint32_t ftl_ctrl_good;  /* which of ftl_ctrl[] has the newest context */
@@ -371,6 +387,7 @@ static void ftl_vfl_calculate_checksum(const struct ftl_vfl_cxt *cxt,
     }
 }
 
+#ifdef IPOD_NANO4G /* the nano 5G does not check the checksums */
 static bool ftl_vfl_checksum_ok(const struct ftl_vfl_cxt *cxt)
 {
     uint32_t sum, x;
@@ -378,6 +395,7 @@ static bool ftl_vfl_checksum_ok(const struct ftl_vfl_cxt *cxt)
     ftl_vfl_calculate_checksum(cxt, &sum, &x);
     return sum == cxt->checksum1 && x == cxt->checksum2;
 }
+#endif
 
 /* A VFL context commit is 8 copies. Load the first good one at or after
  * page into ftl_buffer. */
@@ -390,8 +408,16 @@ static int ftl_vfl_read_cxt(uint32_t bank, uint32_t block, uint32_t page)
                 == SPARE_VFL_CXT
             && (ftl_meta[2] & 0xff) == 0)
         {
+#if defined(IPOD_NANO4G)
             if (ftl_vfl_checksum_ok((const struct ftl_vfl_cxt *)ftl_buffer))
                 return 0;
+#elif defined(IPOD_NANO5G)
+            /* The nano 5G's vendor flash layer never checks the checksums. It takes the
+             * first marked copy, and none of the commit if that copy has a
+             * format version above 2 */
+            return ((const struct ftl_vfl_cxt *)ftl_buffer)->version <= 2
+                   ? 0 : -1;
+#endif
         }
     return -1;
 }
@@ -439,7 +465,7 @@ static int ftl_vfl_open_bank(uint32_t bank)
     memcpy(&ftl_vfl_cxt[bank], ftl_buffer, sizeof(struct ftl_vfl_cxt));
 
     /* A store that the power cut off leaves the group after the newest
-     * context partly programmed, and Apple's VSVFL would program it again.
+     * context partly programmed, and the original firmware would program it again.
      * Unless that group is still erased, the next store starts the next
      * ring block instead. */
     last = ftl_vfl_cxt[bank].usnpage;
@@ -462,6 +488,9 @@ static uint32_t ftl_vfl_c2p(uint32_t vb, uint32_t blk)
     uint32_t ppb = geo->pagesperblock, way = vb / geo->banks;
     uint32_t p = blk * ppb, half = ppb * geo->blocks / 2, m, u;
 
+    /* Types 0x10 and 0x11 mean different conversions on the two models,
+     * and 0x16 exists only on the nano 5G */
+#if defined(IPOD_NANO4G)
     switch (ftl_vendor & 0xffff)
     {
         case 0x10:
@@ -482,6 +511,31 @@ static uint32_t ftl_vfl_c2p(uint32_t vb, uint32_t blk)
         default:
             return blk;
     }
+#elif defined(IPOD_NANO5G)
+    /* 0x10 inserts block bit 0 as 0x14 does, 0x11 pairs the ways on block
+     * parity, 0x16 is that pairing on each half of the chip enable; 0x15
+     * is the identity */
+    switch (ftl_vendor & 0xffff)
+    {
+        case 0x10:
+        case 0x14:
+            m = ppb;
+            break;
+        case 0x11:
+            return 2 * blk + (way & 1);
+        case 0x12:
+            m = half;
+            break;
+        case 0x13:
+            u = (p & (ppb - 1)) | ((p & (half - 1) & ~(ppb - 1)) << 1)
+              | ((p & ~(half - 1)) << 2);
+            return (u | ((way & 1) ? ppb : 0) | ((way & 2) ? half : 0)) / ppb;
+        case 0x16:
+            return 2 * blk + (way & 1) + ((way & 2) ? geo->blocks / 2 : 0);
+        default:
+            return blk;
+    }
+#endif
     return (((way & 1) ? m : 0) | (p & (m - 1)) | ((p & ~(m - 1)) << 1))
            / ppb;
 }
@@ -1300,7 +1354,7 @@ static int ftl_vfl_write_cxt(uint32_t bank)
     {
         rc = nand_read_page(bank, page + i, ftl_buffer, ftl_meta);
         if (rc < 0 || rc == NAND_ECC_FAILED
-            || memcmp(ftl_buffer, cxt, sizeof(*cxt))
+            || memcmp(ftl_buffer, cxt, FTL_VFL_CXT_COMPARE)
             || ftl_meta[0] != cxt->updatecount
             || (ftl_meta[2] & 0xffff) != (SPARE_VFL_CXT << 8))
             bad++;
@@ -1657,7 +1711,7 @@ static int ftl_write_vpage(uint32_t sb, uint32_t v, const void *buf,
  * cycling through it blindly, which matters because a block reclaimed from
  * cold data can join the pool thousands of cycles behind the rest. */
 /* The free superblock the last wear-levelling move took, which the next
- * one passes over, as Apple's S.wLastWearLevelVb */
+ * one passes over, as the original firmware does */
 static uint32_t ftl_wl_last = 0xffffffff;
 
 static int ftl_pool_alloc(uint32_t *sb, bool worn_first)
@@ -1723,7 +1777,7 @@ static struct ftl_log *ftl_get_log_entry(uint32_t lblock);
  * (0x3b4, count at 0x3c8) whose superblock is to be rewritten before its
  * data decays: one read 10000 times since its last erase, or one with a
  * page whose ECC corrected nearly as many bits as it can, or could not
- * correct (_AddLbnToRefreshList). Unused entries are 0xffff. */
+ * correct. Unused entries are 0xffff. */
 #define FTL_REFRESH_READS   10000
 
 static void ftl_refresh_add(uint32_t lblock, uint32_t sb)
@@ -1832,17 +1886,21 @@ static int ftl_read_prepared(uint32_t first, uint32_t n,
 
         ftl_copy_set_lost(r->buf, false);
         /* A page that could not be corrected, or only just, asks for its
-         * superblock to be rewritten, as VSVFL's refresh flag does */
+         * superblock to be rewritten, as the original firmware's refresh flag does */
+#if FTL_WRITES
         if (!failed && (r->ecc == NAND_ECC_FAILED
                         || r->ecc == NAND_ECC_REFRESH))
             ftl_refresh_add(lpns[i] / sbpages, ftl_read_sb[i]);
+#endif
         if (failed || r->ecc == NAND_ECC_FAILED)
         {
             if (!failed)
                 ftl_read_dbg.ecc_fail++;
             r->ecc = nand_read_page(r->bank, r->page, r->buf, meta);
+#if FTL_WRITES
             if (r->ecc == NAND_ECC_FAILED || r->ecc == NAND_ECC_REFRESH)
                 ftl_refresh_add(lpns[i] / sbpages, ftl_read_sb[i]);
+#endif
             if (r->ecc < 0 || r->ecc == NAND_ECC_FAILED)
             {
                 ftl_read_dbg.page_fail++;
@@ -1894,22 +1952,28 @@ static int ftl_read_prepared(uint32_t first, uint32_t n,
 static int ftl_read_pages(uint32_t lpn, uint32_t n, uint8_t *dst)
 {
     static uint32_t lpns[FTL_MAX_SBPAGES];
-    uint32_t i, nr = 0, sb, v, bank, page, head, middle, ndata = 0;
+    uint32_t i, nr = 0, sb, v, bank, page, head, middle;
     uint32_t lblock = lpn / sbpages;
     struct ftl_log *log = ftl_get_log_entry(lblock);
     bool scattered = log != NULL;
+#if FTL_WRITES
+    uint32_t ndata = 0;
+#endif
 
     if (!n || n > FTL_MAX_SBPAGES || lblock != (lpn + n - 1) / sbpages)
         return -1;
+#if FTL_WRITES
     /* Read disturb: a superblock read 10000 times since its erase is to be
      * rewritten. Reads of the data block count once per row of virtual
-     * banks, reads of a log once per page, as in Apple's _FTLRead. */
+     * banks, reads of a log once per page, as in the original firmware's read path. A
+     * read-only build keeps no such record: nothing could act on it. */
     if (ftl_map[lblock] < nsuperblocks
         && ftl_readcount[ftl_map[lblock]] >= FTL_REFRESH_READS)
         ftl_refresh_add(lblock, ftl_map[lblock]);
     if (log && log->sb < nsuperblocks
         && ftl_readcount[log->sb] >= FTL_REFRESH_READS)
         ftl_refresh_add(lblock, log->sb);
+#endif
     for (i = 0; i < n; i++)
     {
         if (ftl_resolve(lpn + i, &sb, &v))
@@ -1926,15 +1990,19 @@ static int ftl_read_pages(uint32_t lpn, uint32_t n, uint8_t *dst)
         ftl_read_run[nr].buf = dst + i * pagebytes;
         ftl_read_run[nr].meta = ftl_read_meta[nr];
         ftl_read_sb[nr] = sb;
+#if FTL_WRITES
         if (sb == ftl_map[lblock])
             ndata++;
         else
             ftl_count_reads(sb, 1);
+#endif
         lpns[nr++] = lpn + i;
     }
     if (!nr)
         return 0;
+#if FTL_WRITES
     ftl_count_reads(ftl_map[lblock], (ndata + ftl_vbanks - 1) / ftl_vbanks);
+#endif
     if (scattered)
         return ftl_read_prepared(0, nr, lpns);
 
@@ -2365,7 +2433,7 @@ static int ftl_log_flush(struct ftl_log *log)
     return rc;
 }
 
-/* Static wear levelling, as Apple's _AutoWearLevel. Allocation alone only
+/* Static wear levelling, as the original firmware does. Allocation alone only
  * spreads wear over blocks that are already being written; a block holding
  * data nobody rewrites keeps its low erase count for ever. F is the most
  * worn free superblock, other than the one the last move took; D the least
@@ -2420,7 +2488,7 @@ static int ftl_wear_level(void)
     return 1;
 }
 
-/* Up to four tries, as Apple's callers of _AutoWearLevel make. Returns 1
+/* Up to four tries, as the original firmware's callers make. Returns 1
  * when one of them succeeded, 0 when none did, -1 when writing has to
  * stop. */
 static int ftl_wear_level_tries(void)
@@ -2433,9 +2501,9 @@ static int ftl_wear_level_tries(void)
 }
 
 /* Move control block idx to the least worn free superblock and give the old
- * one back to the pool, as Apple's _PrepareNextMapCxtPage does on three of
+ * one back to the pool, as the original firmware does on three of
  * every 30 control block switches, then store the new control blocks in
- * every bank's VFL context (VSVFL_ChangeFTLCtrlBlock). Returns 1 when there
+ * every bank's VFL context. Returns 1 when there
  * is no free superblock, so the block is reused in place instead. */
 static int ftl_ctrl_move(uint32_t idx)
 {
@@ -2458,7 +2526,7 @@ static int ftl_ctrl_move(uint32_t idx)
 }
 
 /* Reserve n consecutive pages in a control block. A full block is erased and
- * reused in place, as Apple's _NextCtrlPage does, except on three of every
+ * reused in place, as the original firmware does, except on three of every
  * 30 switches, when it is swapped for a free superblock so that the control
  * blocks wear with the rest and a failing one is left behind. The swap is
  * made only while the context on flash is marked dirty: a reset before the
@@ -2750,19 +2818,17 @@ static int ftl_write_log(uint32_t lblock, ftl_write_src src, void *ctx)
 
 /* Refresh and wear levelling rewrite whole blocks that can wait. On a
  * battery Rockbox does not count safe for disk writes they are left for
- * later; folding logs and committing still go ahead. This holds for every
- * build that writes, a bootloader with NAND_BL_FTL_WRITE included; a
- * bootloader without it mounts read-only and never gets here. */
+ * later; folding logs and committing still go ahead. */
 static bool ftl_maintenance_ok(void)
 {
-#if !defined(BOOTLOADER) || defined(NAND_BL_FTL_WRITE)
-    return battery_level_safe();
+#ifdef BOOTLOADER
+    return true;
 #else
-    return false;
+    return battery_level_safe();
 #endif
 }
 
-/* Rewrite the superblock of the first refresh entry, as _HandleRefreshBlock
+/* Rewrite the superblock of the first refresh entry, as the original firmware
  * does: an entry whose superblock its logical block no longer uses is
  * dropped; otherwise the logical block is merged into a fresh superblock,
  * which folds its log too, and its entries go. Returns 0, or -1 when the
@@ -2848,10 +2914,10 @@ static int ftl_write_merge(uint32_t first, uint32_t last, ftl_write_src src,
             break;
         }
     }
-    /* As at the end of Apple's FTL_Write: three or more blocks waiting for
+    /* As at the end of the original firmware's write path: three or more blocks waiting for
      * a refresh get one rewritten; otherwise static wear levelling runs on
      * its budget: every merge adds one, and above 299 the budget drops by
-     * 20 and a cold block is moved. There is no commit here - like Apple's
+     * 20 and a cold block is moved. There is no commit here - like the original
      * firmware, ftl_sync() alone commits, and an unclean mount recovers
      * the rest. */
     if (!ret && ftl_maintenance_ok())
@@ -2924,7 +2990,7 @@ static int ftl_sync_locked(void)
 {
     int ret = 0;
 
-    /* As Apple's FTL_WearLevel: a block waiting for a refresh is rewritten;
+    /* As the original firmware's wear levelling: a block waiting for a refresh is rewritten;
      * otherwise, with more than five free superblocks and a budget above
      * 19, a cold block is moved, and only a move that is done uses up the
      * 20 */
@@ -2949,7 +3015,7 @@ static int ftl_sync_locked(void)
     }
     /* Fold every log block away - the ones we filled this session and any
      * left by whoever wrote the NAND last - so the commit can say there are
-     * none and the free pool is whole again, as Apple's full FTL_Flush and
+     * none and the free pool is whole again, as the original firmware's full flush and
      * ftl-nano2g.c's ftl_sync() do. A log that was written in order is
      * adopted outright rather than copied. */
     while (ftl_nlogs)
@@ -2991,7 +3057,7 @@ int ftl_sync(void)
 
 #ifndef BOOTLOADER
 /* Store the context with the open logs recorded, without folding them, as
- * Apple's FTL_Flush(0) does, so that a reset after a quiet spell finds a
+ * the original firmware's quiet-spell flush does, so that a reset after a quiet spell finds a
  * clean volume rather than one to rebuild. Nothing is written when nothing
  * has been since the last commit. */
 int ftl_commit_idle(void)
@@ -3057,12 +3123,16 @@ int ftl_read(uint32_t sector, uint32_t count, void *buffer)
         count -= n;
         buf += n * NAND_SECTOR_SIZE;
     }
-    /* As Apple's FTL_Read: more than two blocks waiting, or one waiting
-     * for more than 200 reads, get one rewritten */
+#if FTL_WRITES
+    /* As the original firmware's read path: more than two blocks waiting, or one waiting
+     * for more than 200 reads, get one rewritten. A read-only mount never
+     * has ftl_writable set, so this, and the rewrite path behind it, is
+     * left out of that build. */
     if (ftl_writable && (ftl_cxt.refreshcount > 2
                          || (ftl_cxt.refreshcount && ftl_cxt.refreshreads > 200))
         && ftl_maintenance_ok() && ftl_refresh_one())
         ftl_writable = false;
+#endif
     mutex_unlock(&ftl_mtx);
     return ret;
 }
@@ -3392,7 +3462,7 @@ int ftl_init(void)
                sizeof(c->pendingformat));
         ftl_vfl_update_checksum(c);
     }
-    /* FTL type 2 is YAFTL, which Apple's WMR_Init refuses to open too */
+    /* FTL type 2 is YAFTL, which the original firmware refuses to open too */
     if (newest->ftltype == 2)
     {
         logf("ftl: FTL type 2 is not this FTL");
@@ -3400,6 +3470,17 @@ int ftl_init(void)
     }
     ftl_vfl_ok = true;
 
+#ifdef IPOD_NANO5G
+    /* The nano 5G's flash layer open takes the part's layout when the newest
+     * context has no vendor type */
+    if (!newest->vendortype[0] && !newest->vendortype[1])
+        for (bank = 0; bank < geo->banks; bank++)
+        {
+            ftl_vfl_cxt[bank].vendortype[0] = geo->vendortype;
+            ftl_vfl_cxt[bank].vendortype[1] = geo->vendortype >> 16;
+            ftl_vfl_update_checksum(&ftl_vfl_cxt[bank]);
+        }
+#endif
 
     /* Apple's FTL takes VFL info 0x70 (usable blocks) less 23 as its
      * logical blocks, and one block of every virtual bank per superblock.
@@ -3411,6 +3492,10 @@ int ftl_init(void)
     {
         case 0x01: ftl_ways = 1; break;
         case 0x13: ftl_ways = 4; break;
+#ifdef IPOD_NANO5G
+        case 0x15: ftl_ways = 1; break;
+        case 0x16: ftl_ways = 4; break;
+#endif
         case 0x10: case 0x11: case 0x12: case 0x14: ftl_ways = 2; break;
         default: ftl_ways = 0; break;
     }
@@ -3474,7 +3559,7 @@ int ftl_init(void)
     ftl_readonly = !ftl_writable;
     nand_set_writable(ftl_writable);
 
-    /* The rest of _FTLRestore, which writes */
+    /* The rest of the restore, which writes */
     if (restored && ftl_writable)
         ftl_finish_restore();
 

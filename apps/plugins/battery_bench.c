@@ -543,7 +543,7 @@ static void put_centered_str(const char* str, plcdfunc putsxy, int lcd_width, in
 void do_export_battery_tables(void)
 {
     size_t elems = rb->device_battery_tables->elems;
-    if (!rb->device_battery_tables->isdefault)
+    if (!rb->device_battery_tables->isdefault || elems == 0)
         return; /* no need to print out non-defaults */
     unsigned int i;
     int fd;

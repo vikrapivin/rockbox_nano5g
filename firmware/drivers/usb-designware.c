@@ -71,9 +71,12 @@
 #elif CONFIG_CPU == S5L8701
 # define USB_DW_PHYSADDR(x)     x
 # define NO_UNCACHED_ADDR       /* Not known how to form uncached addresses */
-#elif CONFIG_CPU == S5L8702 || CONFIG_CPU == S5L8720
+#elif CONFIG_CPU == S5L8702 || CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
 # define USB_DW_PHYSADDR(x)     S5L8702_PHYSICAL_ADDR(x)
 # define USB_DW_UNCACHEDADDR(x) S5L8702_UNCACHED_ADDR(x)
+# if CONFIG_CPU == S5L8730
+#  define POST_DMA_FLUSH        /* ARM1176 may fetch cache lines speculatively */
+# endif
 #elif CONFIG_CPU == STM32H743
 # define USB_DW_PHYSADDR(x)     x
 # define NO_UNCACHED_ADDR       /* TODO: maybe implement this */
@@ -207,9 +210,25 @@ static void usb_dw_set_address(uint8_t address)
     DWC_DCFG = (DWC_DCFG & ~(0x7f0)) | DAD(address);
 }
 
+#ifdef IPOD_NANO5G
+static void usb_dw_wait_register(volatile uint32_t *reg, uint32_t mask,
+                                 uint32_t value, const char *phase)
+{
+    uint32_t start = USEC_TIMER;
+    unsigned polls = 100000;
+    while ((*reg & mask) != value)
+        if ((uint32_t)(USEC_TIMER - start) >= 10000 || !--polls)
+            panicf("USB timeout: %s", phase);
+}
+#endif
+
 static void usb_dw_wait_for_ahb_idle(void)
 {
+#ifdef IPOD_NANO5G
+    usb_dw_wait_register(&DWC_GRSTCTL, AHBIDL, AHBIDL, "AHB idle");
+#else
     while (!(DWC_GRSTCTL & AHBIDL));
+#endif
 }
 
 #ifdef USB_DW_SHARED_FIFO
@@ -370,7 +389,11 @@ static void usb_dw_flush_fifo(uint32_t fflsh, int fnum)
     usb_dw_wait_for_ahb_idle();
 #endif
     DWC_GRSTCTL = TXFNUM(fnum) | fflsh;
+#ifdef IPOD_NANO5G
+    usb_dw_wait_register(&DWC_GRSTCTL, fflsh, 0, "FIFO flush");
+#else
     while (DWC_GRSTCTL & fflsh);
+#endif
     udelay(1);  /* Wait 3 PHY cycles */
 }
 
@@ -1063,10 +1086,26 @@ static void usb_dw_oepint(int ep)
     }
 }
 
+#ifdef HAVE_USB_CHARGING_SUSPEND
+static volatile unsigned charging_dsts, charging_event;
+void usb_drv_get_suspend_debug(unsigned *status, unsigned *event)
+{
+    int level=disable_irq_save();
+    *status=charging_dsts; *event=charging_event;
+    restore_irq(level);
+}
+#endif
+
 static void usb_dw_irq(void)
 {
     int ep;
     uint32_t gintsts = DWC_GINTSTS & DWC_GINTMSK;
+#ifdef HAVE_USB_CHARGING_SUSPEND
+    if (gintsts & (USBSUSP | WKUINT | SOF | USBRST)) {
+        charging_dsts = DWC_DSTS;
+        charging_event = gintsts;
+    }
+#endif
 
 #ifdef USB_DW_ARCH_SLAVE
     /* Handle one packet at a time, the IRQ will re-trigger if there's
@@ -1131,9 +1170,47 @@ static void usb_dw_irq(void)
         }
     }
 
+#ifdef HAVE_USB_CHARGING_SUSPEND
+    if (gintsts & USBSUSP)
+    {
+        DWC_GINTSTS = USBSUSP;
+        /* USBSUSP is latched, whereas DSTS describes the bus now. A stale
+         * event must not switch off charging on an already active bus. */
+        bool suspended = (DWC_DSTS & SUSPSTS) != 0;
+        if (suspended)
+        {
+            /* Watch the first NEW frame after suspend as well as WKUINT.
+             * Clear an old SOF before unmasking it; normal operation does
+             * not need an interrupt on every USB microframe. */
+            DWC_GINTSTS = SOF;
+            DWC_GINTMSK |= SOF;
+        }
+        else
+            DWC_GINTMSK &= ~SOF;
+        usb_signal_notify(USB_NOTIFY_SUSPEND, suspended);
+    }
+    if (gintsts & SOF)
+    {
+        DWC_GINTSTS = SOF;
+        if (!(DWC_DSTS & SUSPSTS))
+        {
+            DWC_GINTMSK &= ~SOF;
+            usb_signal_notify(USB_NOTIFY_SUSPEND, 0);
+        }
+    }
+    if (gintsts & WKUINT)
+    {
+        DWC_GINTSTS = WKUINT;
+        DWC_GINTMSK &= ~SOF;
+        usb_signal_notify(USB_NOTIFY_SUSPEND, 0);
+    }
+#endif
     if (gintsts & USBRST)
     {
         DWC_GINTSTS = USBRST;
+#ifdef HAVE_USB_CHARGING_SUSPEND
+        DWC_GINTMSK &= ~SOF;
+#endif
         usb_dw_set_address(0);
         usb_dw_reset_endpoints();
         address_status = false;
@@ -1270,7 +1347,11 @@ static void usb_dw_init(void)
     udelay(100);
     usb_dw_wait_for_ahb_idle();
     DWC_GRSTCTL = CSRST;
+#ifdef IPOD_NANO5G
+    usb_dw_wait_register(&DWC_GRSTCTL, CSRST, 0, "core reset");
+#else
     while (DWC_GRSTCTL & CSRST);
+#endif
     usb_dw_wait_for_ahb_idle();
 
     /* Configure FIFOs */
@@ -1325,6 +1406,9 @@ static void usb_dw_init(void)
     usb_endpoints = DWC_DAINTMSK;
 
     uint32_t gintmsk = USBRST|ENUMDNE|IEPINT|OEPINT;
+#ifdef HAVE_USB_CHARGING_SUSPEND
+    gintmsk |= USBSUSP|WKUINT;
+#endif
 #ifdef USB_DW_ARCH_SLAVE
     gintmsk |= RXFLVL;
 #endif

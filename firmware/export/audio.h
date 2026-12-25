@@ -128,6 +128,9 @@ enum rec_sources
 /* selects a source to monitor for recording or playback */
 #define SRCF_PLAYBACK         0x0000    /* default */
 #define SRCF_RECORDING        0x1000
+#ifdef IPOD_NANO5G
+#define SRCF_BUILTIN_MIC      0x4000 /* otherwise preserve the headset mic path */
+#endif
 #if CONFIG_TUNER
 /* for AUDIO_SRC_FMRADIO */
 #define SRCF_FMRADIO_PLAYING  0x0000    /* default */

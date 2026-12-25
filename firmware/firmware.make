@@ -24,6 +24,12 @@ FIRMLIB_OBJ += $(BUILDDIR)/sysfont.o
 ifneq ($(filter fmssasm,$(TOOLSET)),)
   include $(FIRMDIR)/target/arm/s5l8702/ipodnano4g/fmss/fmss.make
 endif
+ifneq ($(filter vgpasm,$(TOOLSET)),)
+  include $(FIRMDIR)/target/arm/s5l8702/ipodnano5g/mbx/mbx.make
+endif
+ifeq ($(MODELNAME),ipodnano5g)
+  include $(FIRMDIR)/target/arm/s5l8702/ipodnano5g/venc/venc.make
+endif
 OTHER_SRC += $(FIRMLIB_SRC)
 
 FIRMLIB = $(BUILDDIR)/firmware/libfirmware.a

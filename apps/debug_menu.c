@@ -105,7 +105,7 @@
 #include "ascodec.h"
 #endif
 
-#ifdef IPOD_NANO2G
+#if defined(IPOD_NANO2G) || defined(IPOD_NANO5G)
 #include "pmu-target.h"
 #endif
 
@@ -119,6 +119,9 @@
 #include "pmu-target.h"
 #include "usb_drv.h"
 #include "usb-s5l8702.h"
+#endif
+#ifdef IPOD_NANO5G
+#include "usb_drv.h"
 #endif
 #ifdef USB_ENABLE_AUDIO
 #include "../usbstack/usb_audio.h"
@@ -1039,6 +1042,58 @@ static bool view_battery(void)
                 break;
 
             case 1: /* status: */
+#ifdef IPOD_NANO5G
+            {
+                struct pmu_charge_debug d;
+                bool valid = pmu_get_charge_debug(&d);
+                const char *state = !valid ? "PMU read error" :
+                    d.state == PMU_CHARGER_CHARGING ? "Charging" :
+                    d.state == PMU_CHARGER_CHARGED ? "Complete" :
+                    d.state == PMU_CHARGER_OFF ? "Off" : "Settling/pending";
+                lcd_putsf(0, 0, "Charger: %s", state);
+                battery_read_info(&y, &z);
+                if (y > 0)
+                    lcd_putsf(0, 1, "Battery: %d.%03d V (%d%%)", y/1000, y%1000, z);
+                else if (z >= 0)
+                    lcd_putsf(0, 1, "Battery: %d%%", z);
+                else
+                    lcd_puts(0, 1, "Battery: unknown");
+                if (d.requested_ma < 0)
+                    lcd_puts(0, 5, "USB request: detached");
+                else
+                    lcd_putsf(0, 5, "USB request: %d mA", d.requested_ma);
+                if (d.applied_ma == -2)
+                    lcd_puts(0, 6, "USB limit: pending/unknown");
+                else
+                    lcd_putsf(0, 6, "USB limit: %d mA", MAX(0, d.applied_ma));
+                if (!valid)
+                {
+                    lcd_puts(0, 3, "USB/status: unknown");
+                    lcd_puts(0, 8, "Raw PMU read failed; retrying");
+                    break;
+                }
+                bool input_off = d.system & D1759_SYSCTRL_INPUTOFF;
+                bool connected = d.status[0] & (input_off ?
+                    D1759_STATUSA_VBUSRAW : D1759_STATUSA_VBUS);
+                lcd_putsf(0, 3, "USB: %s", connected ? "connected" : "disconnected");
+                lcd_putsf(0, 4, "USB input: %s", input_off ? "off/suspended" : "enabled");
+                lcd_puts(0, 7, "Limit is configured input budget");
+                lcd_putsf(0, 9, "STATUSA [04]: %02X", d.status[0]);
+                lcd_putsf(0, 10, "STATUSB [05]: %02X busy=%u", d.status[1], (d.status[1] >> 1) & 3);
+                lcd_putsf(0, 11, "STATUSC [06]: %02X", d.status[2]);
+                lcd_putsf(0, 12, "SYSCTRLA[0A]: %02X", d.system);
+                lcd_putsf(0, 13, "CHGCTL  [33]: %02X", d.control);
+                lcd_putsf(0, 14, "CHGSET  [34]: %02X", d.setting);
+                bool suspended;
+                const char *usb_state = usb_charging_debug_state(&suspended);
+                unsigned bus_status, bus_event;
+                usb_drv_get_suspend_debug(&bus_status, &bus_event);
+                lcd_putsf(0, 15, "USB: %s%s", usb_state, suspended ? " suspended" : "");
+                lcd_putsf(0, 16, "Last DSTS: %08X", bus_status);
+                lcd_putsf(0, 17, "USB event: %08X", bus_event);
+                break;
+            }
+#else
 #if CONFIG_CHARGING >= CHARGING_MONITOR
                 lcd_putsf(0, 0, "Pwr status: %s",
                          charging_state() ? "charging" : "discharging");
@@ -1273,6 +1328,7 @@ static bool view_battery(void)
 #endif /* target type */
 #endif /* CONFIG_CHARGING */
                 break;
+#endif /* IPOD_NANO5G */
             case 2: /* voltage deltas: */
 #if (CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE)
                 lcd_puts(0, 0, "Voltage deltas:");

@@ -1,0 +1,21 @@
+dav1d 1.5.3, unmodified VideoLAN upstream release archive
+https://downloads.videolan.org/pub/videolan/dav1d/1.5.3/dav1d-1.5.3.tar.xz
+SHA-256 732010aa5ef461fa93355ed2c6c5fedb48ddc4b74e697eaabe8907eaeb943011
+
+All upstream notices and BSD-2-Clause licensing remain in the archive.
+The GPL-2.0-or-later Rockbox build and compatibility code is separate.
+The build verifies the archive, applies single-owner.patch and compiles the
+upstream C source lists for both 8-bit and high-bit-depth decoding. No ARMv7,
+NEON or VFP instructions are enabled for the ARM1176 target.
+
+The decoder belongs to the single native-player worker. The compatibility
+layer supplies single-owner mutex/once operations and rejects thread creation.
+The patch rejects settings requesting more than one thread; automatic thread
+selection resolves to one with this configuration. A condition wait traps,
+because waiting for another worker is a port invariant violation.
+
+Memory allocation uses newlib symbols, replaced by the player's bounded heap
+when linked into the overlay. No separate unbounded allocator or background
+worker is introduced. The decoder uses the configured pixel admission limit.
+
+The build uses -O3, at about 80 KiB more archive text than -O2.

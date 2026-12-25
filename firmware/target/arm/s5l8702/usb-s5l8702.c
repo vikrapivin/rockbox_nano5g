@@ -114,6 +114,16 @@ const struct usb_dw_config usb_dw_config =
 #endif
 };
 
+#ifdef HAVE_USB_WALL_CHARGER_DETECT
+bool usb_charger_detect(void)
+{
+    /* The iPod OS both USB lines high identifies
+     * the wall-supply fallback (500 mA). The optional ADC-based 1 A
+     * detector is unsupported on this board. The caller owns the clocks. */
+    return ((DWC_HPRT >> 10) & 3) == 3;
+}
+#endif
+
 void usb_dw_target_enable_clocks()
 {
     clockgate_enable(CLOCKGATE_USBOTG, true);
@@ -132,6 +142,28 @@ void usb_dw_target_enable_clocks()
     udelay(400);
     for (int i = 0; i < 10000 && !(OPHYSTAT & 0x20); i++)
         udelay(10);
+#elif CONFIG_CPU == S5L8730 /* own PHY sequence and registers */
+    OPHYPWR = 0;  /* PHY: Power up */
+    /* PHY reference clock: follows the oscillator strap */
+    OPHYCLK = 0x10 | soc_get_sec_epoch();
+    /* The S5L8730 PHY has two more registers that its power-up writes
+     * before the control register below (values from the original
+     * firmware; their function is not known). */
+    OPHYUNK3C = 2;
+    OPHYUNK38 = 0x22e0;
+    udelay(10);
+    OPHYUNK1 = 4;
+    DWC_DCTL = SDIS; /* Keep the device disconnected during PHY reset */
+    ORSTCON = 9;  /* PHY: Assert Software Reset */
+    udelay(10);
+    /* tuning; keep the bits not set here */
+    OPHYTUNE = (OPHYTUNE & ~0x7ff) | 0x347;
+    OPHYUNK2 = (OPHYUNK2 & ~0xfff) | 0xe3f;
+    OPHYCTRL |= 1;
+    udelay(10);
+    ORSTCON = 0;  /* PHY: Deassert Software Reset */
+    udelay(815);
+    OPHYUNK1 = 6;
 #else
     OPHYPWR = 0;  /* PHY: Power up */
     udelay(10);
@@ -168,6 +200,12 @@ void usb_dw_target_disable_clocks()
     ORSTCON = 0xff;  /* PHY: Assert Software Reset */
     udelay(10);
     OPHYUNK1 = 4;
+#elif (CONFIG_CPU == S5L8730)
+    OPHYUNK1 = 4;
+    OPHYPWR = 0x1f;  /* PHY: Power down */
+    udelay(10);
+    ORSTCON = 1;  /* PHY: Assert Software Reset */
+    udelay(1000);
 #endif
 
     clockgate_enable(CLOCKGATE_USBOTG, false);

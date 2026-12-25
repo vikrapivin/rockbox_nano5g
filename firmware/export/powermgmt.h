@@ -151,6 +151,9 @@ void reset_battery_filter(int millivolts);
 
 /* read unfiltered battery info */
 void battery_read_info(int *voltage, int *level);
+#ifdef HAVE_BATTERY_LEVEL_FROM_VOLTAGE
+int battery_level_from_voltage(int millivolts);
+#endif
 
 /* Tells if the battery level is safe for disk writes */
 bool battery_level_safe(void);

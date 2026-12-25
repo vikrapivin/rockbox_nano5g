@@ -31,6 +31,29 @@
 #include "pcm-target.h"
 #include "dma-s5l8702.h"
 #include "pcm_sink.h"
+#ifdef IPOD_NANO5G
+#include "cscodec.h"
+#endif
+
+/* The nano 5G codec is wired to I2S2, not the classic's I2S0. */
+#ifdef IPOD_NANO5G
+#define PCM_I2S_BASE (I2S_BASE + I2S_INTERFACE2_OFFSET)
+#define PCM_TX_PERI S5L8702_DMAC0_PERI_IIS2_TX
+#define PCM_RX_PERI S5L8702_DMAC0_PERI_IIS2_RX
+#define PCM_CLOCK_BIT 16
+#else
+#define PCM_I2S_BASE I2S_BASE
+#define PCM_TX_PERI S5L8702_DMAC0_PERI_IIS0_TX
+#define PCM_RX_PERI S5L8702_DMAC0_PERI_IIS0_RX
+#define PCM_CLOCK_BIT 7
+#endif
+#define PCM_REG(off) (*(volatile uint32_t *)(PCM_I2S_BASE + (off)))
+#define PCM_CLKCON PCM_REG(0x00)
+#define PCM_TXCON  PCM_REG(0x04)
+#define PCM_TXCOM  PCM_REG(0x08)
+#define PCM_RXCON  PCM_REG(0x30)
+#define PCM_RXCOM  PCM_REG(0x34)
+#define PCM_CLKDIV PCM_REG(0x40)
 
 /* DMA configuration */
 
@@ -60,8 +83,12 @@ static struct dmac_ch dma_play_ch = {
 
 static struct dmac_ch_cfg dma_play_ch_cfg = {
     .srcperi = S5L8702_DMAC0_PERI_MEM,
-    .dstperi = S5L8702_DMAC0_PERI_IIS0_TX,
+    .dstperi = PCM_TX_PERI,
+#ifdef IPOD_NANO5G
+    .sbsize  = DMACCxCONTROL_BSIZE_4,
+#else
     .sbsize  = DMACCxCONTROL_BSIZE_8,
+#endif
     .dbsize  = DMACCxCONTROL_BSIZE_4,
     .swidth  = DMACCxCONTROL_WIDTH_16,
     .dwidth  = DMACCxCONTROL_WIDTH_16,
@@ -84,7 +111,10 @@ static struct dmac_ch_cfg dma_play_ch_cfg = {
  * firmware writes for its WM1870, which is the I2S clock master; the
  * ipod6g values have TXCON bits 3-4 and TXCOM bit 3 set as well, and with
  * them I2S0 never takes the codec's BCLK/LRCK. */
-#ifdef IPOD_NANO3G
+#if defined(IPOD_NANO5G)
+#define I2STXCON_SETUP  0x03100099
+#define I2STXCOM_START  0x6
+#elif defined(IPOD_NANO3G)
 #define I2STXCON_SETUP  0x0b100001
 #define I2STXCOM_START  0x6
 #elif CONFIG_CPU == S5L8720
@@ -127,7 +157,7 @@ static inline void play_queue_dma(void *addr, size_t size, void *cb_data)
 {
     commit_dcache_range(addr, size);
     dmac_ch_queue(&dma_play_ch, addr,
-                (void*)S5L8702_DADDR_PERI_IIS0_TX, size, cb_data);
+                (void*)(PCM_I2S_BASE + 0x10), size, cb_data);
 }
 
 static void dma_play_callback(void *cb_data)
@@ -174,7 +204,11 @@ static void dma_play_callback(void *cb_data)
 static void sink_dma_stop(void)
 {
     dmac_ch_stop(&dma_play_ch);
-    I2STXCOM = I2STXCOM_STOP;
+#ifdef IPOD_NANO5G
+    PCM_TXCOM &= ~4u; /* stop TX, retain the FIFO configuration for resume */
+#else
+    PCM_TXCOM = I2STXCOM_STOP;
+#endif
 }
 
 static void sink_dma_start(const void* addr, size_t size)
@@ -184,7 +218,7 @@ static void sink_dma_start(const void* addr, size_t size)
     pcm_remaining = size;
     /* Queue the data before starting the transmitter, as Apple does */
     dma_play_callback((void*)addr);
-    I2STXCOM = I2STXCOM_START;
+    PCM_TXCOM = I2STXCOM_START;
 }
 
 #if CONFIG_CPU == S5L8720
@@ -199,6 +233,20 @@ static void sink_dma_start(const void* addr, size_t size)
 /* set the configured PCM frequency */
 static void sink_set_freq(uint16_t freq)
 {
+#ifdef IPOD_NANO5G
+    /* The iPod OS divider table; the codec supplies BCLK/LRCK. In particular,
+     * 32 kHz uses its own codec rate, not the classic's PLL2 workaround. */
+    static const uint16_t dividers[HW_NUM_FREQ] = {
+        [HW_FREQ_8] = 750, [HW_FREQ_11] = 544, [HW_FREQ_12] = 500,
+        [HW_FREQ_16] = 375, [HW_FREQ_22] = 272, [HW_FREQ_24] = 250,
+        [HW_FREQ_32] = 125, [HW_FREQ_44] = 136, [HW_FREQ_48] = 125,
+    };
+    if (freq >= HW_NUM_FREQ)
+        freq = HW_FREQ_DEFAULT;
+    PCM_CLKDIV = dividers[freq];
+    cscodec_clock(true);
+    audiohw_set_frequency(freq);
+#else
 #if CONFIG_CPU != S5L8720
 #ifdef HAVE_CS42L55
     static uint16_t last_clkcon3l = 0;
@@ -234,22 +282,28 @@ static void sink_set_freq(uint16_t freq)
 #endif /* CONFIG_CPU != S5L8720 */
 
     /* configure I2S clock ratio */
-    I2SCLKDIV = MCLK_FREQ / hw_freq_sampr[freq];
+    PCM_CLKDIV = MCLK_FREQ / hw_freq_sampr[freq];
     /* select codec sample rate */
     audiohw_set_frequency(freq);
+#endif
 }
 
 static void sink_dma_init(void)
 {
-    PWRCON(1) &= ~(1 << 7);
+    PWRCON(1) &= ~(1 << PCM_CLOCK_BIT);
 
     dmac_ch_init(&dma_play_ch, &dma_play_ch_cfg);
 
+#ifdef IPOD_NANO5G
+    PCM_TXCON = I2STXCON_SETUP;
+    PCM_CLKCON = 1;
+#else
     /* Apple's order: interface clock, TX mode, divider, RX mode */
-    I2SCLKCON = 1;
-    I2STXCON = I2STXCON_SETUP;
-    I2SCLKDIV = MCLK_FREQ / hw_freq_sampr[HW_FREQ_DEFAULT];
-    I2SRXCON = I2SRXCON_SETUP;
+    PCM_CLKCON = 1;
+    PCM_TXCON = I2STXCON_SETUP;
+    PCM_CLKDIV = MCLK_FREQ / hw_freq_sampr[HW_FREQ_DEFAULT];
+    PCM_RXCON = I2SRXCON_SETUP;
+#endif
 
     audiohw_preinit();
     sink_set_freq(HW_FREQ_DEFAULT);
@@ -324,7 +378,7 @@ static struct dmac_ch dma_rec_ch = {
 };
 
 static struct dmac_ch_cfg dma_rec_ch_cfg = {
-    .srcperi = S5L8702_DMAC0_PERI_IIS0_RX,
+    .srcperi = PCM_RX_PERI,
     .dstperi = S5L8702_DMAC0_PERI_MEM,
     .sbsize  = DMACCxCONTROL_BSIZE_4,
     .dbsize  = DMACCxCONTROL_BSIZE_4,
@@ -357,7 +411,7 @@ static struct dmac_ch_cfg dma_rec_ch_cfg = {
 static void rec_dmac_ch_queue(void *addr, size_t size, int cb_data)
 {
     discard_dcache_range(addr, size);
-    dmac_ch_queue(&dma_rec_ch, (void*)S5L8702_DADDR_PERI_IIS0_RX,
+    dmac_ch_queue(&dma_rec_ch, (void*)(PCM_I2S_BASE + 0x38),
                                             addr, size, (void *)cb_data);
 }
 
@@ -409,7 +463,7 @@ void pcm_rec_dma_stop(void)
 
     dmac_ch_stop(&dma_rec_ch);
 
-    I2SRXCOM = 0x2; /* stop Rx I2S */
+    PCM_RXCOM = 0x2; /* stop Rx I2S */
 }
 
 void pcm_rec_dma_start(void *addr, size_t size)
@@ -427,7 +481,7 @@ void pcm_rec_dma_start(void *addr, size_t size)
     rec_dmac_ch_queue(ahead_buf, AHEADBUF_SZ, TASK_AHEADBUF);
     rec_dmac_ch_queue(addr + AHEADBUF_SZ, size - AHEADBUF_SZ, TASK_RECBUF);
 
-    I2SRXCOM = 0x6; /* start Rx I2S */
+    PCM_RXCOM = 0x6; /* start Rx I2S */
 }
 
 void pcm_rec_dma_close(void)
@@ -440,7 +494,7 @@ void pcm_rec_dma_init(void)
     if (pcm_rec_initialized)
         return;
 
-    PWRCON(1) &= ~(1 << 7);
+    PWRCON(1) &= ~(1 << PCM_CLOCK_BIT);
 
     dmac_ch_init(&dma_rec_ch, &dma_rec_ch_cfg);
 
@@ -448,8 +502,8 @@ void pcm_rec_dma_init(void)
     if (rec_locked)
         dmac_ch_lock_int(&dma_rec_ch);
 
-    I2SRXCON = I2SRXCON_SETUP;
-    I2SCLKCON = 1;
+    PCM_RXCON = I2SRXCON_SETUP;
+    PCM_CLKCON = 1;
 
     pcm_rec_initialized = true;
 }

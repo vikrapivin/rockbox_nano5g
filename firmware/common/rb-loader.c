@@ -54,13 +54,21 @@ static int load_firmware_filename(unsigned char* buf,
     if (fd < 0)
         return EFILE_NOT_FOUND;
 
-    len = ffilesize(fd) - 8;
+    /* Check errors before subtracting the header or converting to a read
+     * count. In particular, ffilesize returns a negative value on overflow. */
+    off_t file_size = ffilesize(fd);
+    if (file_size < 8)
+    {
+        ret = EREAD_HEADER_FAILED;
+        goto end;
+    }
 
-    if (len > buffer_size)
+    if (buffer_size < 8 || file_size - 8 > buffer_size)
     {
         ret = EFILE_TOO_BIG;
         goto end;
     }
+    len = file_size - 8;
 
     /* read 32-bit checksum followed by 4-byte model name,
      * this is the "scramble -add" header written by tools/scramble */

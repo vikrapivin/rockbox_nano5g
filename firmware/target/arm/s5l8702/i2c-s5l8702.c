@@ -56,7 +56,7 @@ static void i2c_on(int bus)
 {
     /* enable I2C clock */
     clockgate_enable(I2CCLKGATE(bus), true);
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
     /* this clockgate is needed when ECLK is used as source clock */
     clockgate_enable(I2CCLKGATE_2(bus), true);
     udelay(5);
@@ -73,7 +73,7 @@ static bool i2c_off(int bus)
     if (!wait_rdy(bus))
         return false;
     clockgate_enable(I2CCLKGATE(bus), false);
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
     clockgate_enable(I2CCLKGATE_2(bus), false);
 #endif
     return true;
@@ -105,7 +105,7 @@ static int i2c_start(int bus, unsigned char slave, bool rd)
                   (0 << 6) | /* CLKSEL = SRCCLK/32 (TBC) */
 #if CONFIG_CPU == S5L8702
                   (0 << 0);  /* CK_REG */
-#elif CONFIG_CPU == S5L8720
+#elif CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
                   (1 << 0);  /* CK_REG */
 #endif
 
@@ -242,6 +242,29 @@ int i2c_rd(int bus, unsigned char slave, int address, int len, unsigned char *da
     return rc;
 }
 
+/* Read without any preceding index write: START, slave|1, len bytes, STOP.
+ * For devices whose register index is wider than one byte: write the index
+ * with i2c_wr() first, then collect the data with this call (two
+ * transactions, as the index write ends with a STOP). */
+int i2c_rd_raw(int bus, unsigned char slave, int len, unsigned char *data)
+{
+    i2c_on(bus);
+    int rc = i2c_rd_internal(bus, slave, len, data);
+    if (!i2c_off(bus) && rc == 0)
+        rc = 5;
+    return rc;
+}
+
+void i2c_lock(int bus)
+{
+    mutex_lock(&i2c_mtx[bus]);
+}
+
+void i2c_unlock(int bus)
+{
+    mutex_unlock(&i2c_mtx[bus]);
+}
+
 int i2c_write(int bus, unsigned char slave, int address, int len, const unsigned char *data)
 {
     int ret;
@@ -269,7 +292,7 @@ int i2c_preinit(int bus)
     else if (bus == 1)
         PCON6 = (PCON6 & ~0x0ff00000) | 0x02200000;
 #endif
-#elif CONFIG_CPU == S5L8720
+#elif CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
     if (bus == 0) {
         PCON2 = (PCON2 & ~0xf0000000) | 0x20000000;
         PCON3 = (PCON3 & ~0x0000000f) | 0x00000002;
@@ -293,6 +316,23 @@ int i2c_preinit(int bus)
     IICCON(bus) = 0;
     if (!wait_rdy(bus))
         goto fail;
+#if CONFIG_CPU == S5L8730
+    /* Finish resetting the serial interface before
+     * the first transaction. Merely clearing CON and the pending flags
+     * omits the controller's idle/address priming sequence. */
+    IICSTAT(bus) = 0;
+    if (!wait_rdy(bus))
+        goto fail;
+    IICDS(bus) = 0x40;
+    if (!wait_rdy(bus))
+        goto fail;
+    IICCON(bus) = 0x181;
+    if (!wait_rdy(bus))
+        goto fail;
+    IICSTAT(bus) = 0x10;
+    if (!wait_rdy(bus))
+        goto fail;
+#endif
     IICSTA2(bus) = 0x3f00;
     if (!i2c_off(bus))
         goto fail;
@@ -300,7 +340,7 @@ int i2c_preinit(int bus)
 
 fail:
     clockgate_enable(I2CCLKGATE(bus), false);
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
     clockgate_enable(I2CCLKGATE_2(bus), false);
 #endif
     return -1;

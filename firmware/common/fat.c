@@ -1259,7 +1259,9 @@ static void fat_recalc_free_internal32(struct bpb *fat_bpb)
     }
 
     fat_bpb->fsinfo.freecount = free;
-    update_fsinfo32(fat_bpb);
+#ifndef BOOTLOADER_READONLY
+    update_fsinfo32(fat_bpb);   /* a read-only mount leaves FSInfo alone */
+#endif
 }
 
 static int fat_mount_internal(struct bpb *fat_bpb)
@@ -2731,6 +2733,11 @@ static long transfer(struct bpb *fat_bpb, sector_t start, long count,
 {
     long rc = 0;
 
+#ifdef BOOTLOADER_READONLY
+    if (write)
+        return -1;
+#endif
+
     DEBUGF("%s(s=%llx, c=%lx, wr=%u)\n", __func__,
            (uint64_t)(start + fat_bpb->startsector), count, write ? 1 : 0);
 
@@ -2836,6 +2843,11 @@ long fat_readwrite(struct fat_filestr *filestr, unsigned long sectorcount,
                    void *buf, bool write)
 {
     struct fat_file * const file = filestr->fatfilep;
+
+#ifdef BOOTLOADER_READONLY
+    if (write)
+        return -1;
+#endif
     struct bpb * const fat_bpb = FAT_BPB(file->volume);
     if (!fat_bpb)
         return -1;

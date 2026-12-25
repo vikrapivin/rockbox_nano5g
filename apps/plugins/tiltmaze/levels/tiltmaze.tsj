@@ -1,0 +1,49 @@
+{
+ "columns": 8,
+ "image": "tiltmaze.png",
+ "imageheight": 12,
+ "imagewidth": 96,
+ "margin": 0,
+ "name": "tiltmaze",
+ "spacing": 0,
+ "tilecount": 8,
+ "tiledversion": "1.10.2",
+ "tileheight": 12,
+ "tilewidth": 12,
+ "type": "tileset",
+ "version": "1.10",
+ "tiles": [
+  {
+   "id": 0,
+   "type": "floor"
+  },
+  {
+   "id": 1,
+   "type": "wall"
+  },
+  {
+   "id": 2,
+   "type": "hole"
+  },
+  {
+   "id": 3,
+   "type": "reserved"
+  },
+  {
+   "id": 4,
+   "type": "slope right"
+  },
+  {
+   "id": 5,
+   "type": "slope down"
+  },
+  {
+   "id": 6,
+   "type": "slope left"
+  },
+  {
+   "id": 7,
+   "type": "slope up"
+  }
+ ]
+}

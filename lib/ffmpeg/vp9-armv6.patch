@@ -1,0 +1,1126 @@
+--- a/libavcodec/arm/Makefile
++++ b/libavcodec/arm/Makefile
+@@ -83,6 +83,8 @@
+ ARMV6-OBJS-$(CONFIG_MLP_DECODER)       += arm/mlpdsp_armv6.o
+ ARMV6-OBJS-$(CONFIG_SBC_ENCODER)       += arm/sbcdsp_armv6.o
+ ARMV6-OBJS-$(CONFIG_TRUEHD_DECODER)    += arm/mlpdsp_armv6.o
++ARMV6-OBJS-$(CONFIG_VP9_DECODER)       += arm/vp9lpf_armv6.o           \
++                                          arm/vp9mc_armv6.o
+ 
+ 
+ # VFP optimizations
+--- a/libavcodec/arm/vp9dsp_init_arm.c
++++ b/libavcodec/arm/vp9dsp_init_arm.c
+@@ -97,10 +97,123 @@
+ define_8tap_2d_funcs(4)
+ 
+ 
++void ff_vp9_8tap_h_put_armv6(uint8_t *dst, ptrdiff_t dst_stride,
++                             const uint8_t *src, ptrdiff_t src_stride,
++                             int w, int h, const int16_t *filter);
++void ff_vp9_8tap_h_avg_armv6(uint8_t *dst, ptrdiff_t dst_stride,
++                             const uint8_t *src, ptrdiff_t src_stride,
++                             int w, int h, const int16_t *filter);
++void ff_vp9_8tap_h_tmp_armv6(uint8_t *tmp, ptrdiff_t unused,
++                             const uint8_t *src, ptrdiff_t src_stride,
++                             int w, int h, const int16_t *filter);
++void ff_vp9_8tap_split_armv6(uint8_t *tmp, const uint8_t *src,
++                             ptrdiff_t src_stride, int w, int h);
++void ff_vp9_8tap_v_put_armv6(uint8_t *dst, ptrdiff_t dst_stride,
++                             const uint8_t *tmp, int w, int h,
++                             const int16_t *filter);
++void ff_vp9_8tap_v_avg_armv6(uint8_t *dst, ptrdiff_t dst_stride,
++                             const uint8_t *tmp, int w, int h,
++                             const int16_t *filter);
++
++/* C versions, used for destinations that are not 4-byte aligned;
++ * [size][filter][avg][h, v, hv] */
++static vp9_mc_func mc_c_armv6[5][3][2][3];
++
++static av_always_inline void mc_8tap_armv6(uint8_t *dst, ptrdiff_t dst_stride,
++                                           const uint8_t *src, ptrdiff_t src_stride,
++                                           int h, int mx, int my, int sz_idx,
++                                           int type, int avg, int dir)
++{
++    /* intermediate rows of up to 32 pixels as 16-bit lanes, pitch 64 */
++    LOCAL_ALIGNED_8(uint8_t, tmp, [(64 + 7) * 64]);
++    int sz = 64 >> sz_idx, x;
++
++    if (((uintptr_t)dst | dst_stride) & 3) {
++        mc_c_armv6[sz_idx][type][avg][dir](dst, dst_stride, src, src_stride, h, mx, my);
++        return;
++    }
++    if (dir == 0) {
++        (avg ? ff_vp9_8tap_h_avg_armv6 : ff_vp9_8tap_h_put_armv6)
++            (dst, dst_stride, src, src_stride, sz, h, ff_vp9_subpel_filters[type][mx]);
++        return;
++    }
++    for (x = 0; x < sz; x += 32) {
++        int w = FFMIN(sz, 32);
++        const uint8_t *s = src + x - 3 * src_stride;
++        if (dir == 2)
++            ff_vp9_8tap_h_tmp_armv6(tmp, 0, s, src_stride, w, h + 7,
++                                    ff_vp9_subpel_filters[type][mx]);
++        else
++            ff_vp9_8tap_split_armv6(tmp, s, src_stride, w, h + 7);
++        (avg ? ff_vp9_8tap_v_avg_armv6 : ff_vp9_8tap_v_put_armv6)
++            (dst + x, dst_stride, tmp, w, h, ff_vp9_subpel_filters[type][my]);
++    }
++}
++
++#define mc_fn_armv6(sz_idx, sz, type, tname, avg, op, dir, dname)                    \
++static void op##_8tap_##tname##sz##dname##_armv6(uint8_t *dst, ptrdiff_t dst_stride, \
++                                                const uint8_t *src,                  \
++                                                ptrdiff_t src_stride,                \
++                                                int h, int mx, int my)               \
++{                                                                                    \
++    mc_8tap_armv6(dst, dst_stride, src, src_stride, h, mx, my, sz_idx,               \
++                  type, avg, dir);                                                   \
++}
++
++#define mc_fns_armv6_op(sz_idx, sz, type, tname, avg, op) \
++    mc_fn_armv6(sz_idx, sz, type, tname, avg, op, 0, h)   \
++    mc_fn_armv6(sz_idx, sz, type, tname, avg, op, 1, v)   \
++    mc_fn_armv6(sz_idx, sz, type, tname, avg, op, 2, hv)
++
++#define mc_fns_armv6_type(sz_idx, sz, type, tname)       \
++    mc_fns_armv6_op(sz_idx, sz, type, tname, 0, put)     \
++    mc_fns_armv6_op(sz_idx, sz, type, tname, 1, avg)
++
++#define mc_fns_armv6(sz_idx, sz)                                      \
++    mc_fns_armv6_type(sz_idx, sz, FILTER_8TAP_SMOOTH,  smooth)        \
++    mc_fns_armv6_type(sz_idx, sz, FILTER_8TAP_REGULAR, regular)       \
++    mc_fns_armv6_type(sz_idx, sz, FILTER_8TAP_SHARP,   sharp)
++
++mc_fns_armv6(0, 64)
++mc_fns_armv6(1, 32)
++mc_fns_armv6(2, 16)
++mc_fns_armv6(3, 8)
++mc_fns_armv6(4, 4)
++
++static av_cold void vp9dsp_mc_init_armv6(VP9DSPContext *dsp)
++{
++#define init_mc_armv6(sz_idx, sz, type, tname, avg, op, dir, dname, mx, my) \
++    mc_c_armv6[sz_idx][type][avg][dir] = dsp->mc[sz_idx][type][avg][mx][my]; \
++    dsp->mc[sz_idx][type][avg][mx][my] = op##_8tap_##tname##sz##dname##_armv6
++
++#define init_mc_armv6_op(sz_idx, sz, type, tname, avg, op)            \
++    init_mc_armv6(sz_idx, sz, type, tname, avg, op, 0, h,  1, 0);    \
++    init_mc_armv6(sz_idx, sz, type, tname, avg, op, 1, v,  0, 1);    \
++    init_mc_armv6(sz_idx, sz, type, tname, avg, op, 2, hv, 1, 1)
++
++#define init_mc_armv6_type(sz_idx, sz, type, tname)                   \
++    init_mc_armv6_op(sz_idx, sz, type, tname, 0, put);                \
++    init_mc_armv6_op(sz_idx, sz, type, tname, 1, avg)
++
++#define init_mc_armv6_size(sz_idx, sz)                                \
++    init_mc_armv6_type(sz_idx, sz, FILTER_8TAP_SMOOTH,  smooth);      \
++    init_mc_armv6_type(sz_idx, sz, FILTER_8TAP_REGULAR, regular);     \
++    init_mc_armv6_type(sz_idx, sz, FILTER_8TAP_SHARP,   sharp)
++
++    init_mc_armv6_size(0, 64);
++    init_mc_armv6_size(1, 32);
++    init_mc_armv6_size(2, 16);
++    init_mc_armv6_size(3, 8);
++    init_mc_armv6_size(4, 4);
++}
++
+ static av_cold void vp9dsp_mc_init_arm(VP9DSPContext *dsp)
+ {
+     int cpu_flags = av_get_cpu_flags();
+ 
++    if (have_armv6(cpu_flags))
++        vp9dsp_mc_init_armv6(dsp);
++
+     if (have_neon(cpu_flags)) {
+ #define init_fpel(idx1, idx2, sz, type)              \
+     dsp->mc[idx1][FILTER_8TAP_SMOOTH ][idx2][0][0] = \
+@@ -216,10 +329,53 @@
+ lf_mix_fns(8, 4)
+ lf_mix_fns(8, 8)
+ 
++#define define_loop_filter_armv6(dir, wd, size) \
++void ff_vp9_loop_filter_##dir##_##wd##_##size##_armv6(uint8_t *dst, ptrdiff_t stride, int E, int I, int H)
++
++#define define_loop_filters_armv6(wd, size) \
++    define_loop_filter_armv6(h, wd, size);  \
++    define_loop_filter_armv6(v, wd, size)
++
++define_loop_filters_armv6(4, 8);
++define_loop_filters_armv6(8, 8);
++define_loop_filters_armv6(16, 8);
++define_loop_filters_armv6(16, 16);
++define_loop_filters_armv6(44, 16);
++define_loop_filters_armv6(48, 16);
++define_loop_filters_armv6(84, 16);
++define_loop_filters_armv6(88, 16);
++
++/* C versions, called by the ARMv6 functions for pointers or strides that
++ * are not multiples of 4 */
++void (*ff_vp9_lf_armv6_fallback[16])(uint8_t *dst, ptrdiff_t stride, int E, int I, int H);
++
+ static av_cold void vp9dsp_loopfilter_init_arm(VP9DSPContext *dsp)
+ {
+     int cpu_flags = av_get_cpu_flags();
+ 
++    if (have_armv6(cpu_flags)) {
++#define init_lf_armv6(idx, fn, dir, wd, size)                     \
++    ff_vp9_lf_armv6_fallback[idx] = fn;                            \
++    fn = ff_vp9_loop_filter_##dir##_##wd##_##size##_armv6
++
++        init_lf_armv6( 0, dsp->loop_filter_8[0][0],       h,  4,  8);
++        init_lf_armv6( 1, dsp->loop_filter_8[1][0],       h,  8,  8);
++        init_lf_armv6( 2, dsp->loop_filter_8[2][0],       h, 16,  8);
++        init_lf_armv6( 3, dsp->loop_filter_16[0],         h, 16, 16);
++        init_lf_armv6( 4, dsp->loop_filter_mix2[0][0][0], h, 44, 16);
++        init_lf_armv6( 5, dsp->loop_filter_mix2[0][1][0], h, 48, 16);
++        init_lf_armv6( 6, dsp->loop_filter_mix2[1][0][0], h, 84, 16);
++        init_lf_armv6( 7, dsp->loop_filter_mix2[1][1][0], h, 88, 16);
++        init_lf_armv6( 8, dsp->loop_filter_8[0][1],       v,  4,  8);
++        init_lf_armv6( 9, dsp->loop_filter_8[1][1],       v,  8,  8);
++        init_lf_armv6(10, dsp->loop_filter_8[2][1],       v, 16,  8);
++        init_lf_armv6(11, dsp->loop_filter_16[1],         v, 16, 16);
++        init_lf_armv6(12, dsp->loop_filter_mix2[0][0][1], v, 44, 16);
++        init_lf_armv6(13, dsp->loop_filter_mix2[0][1][1], v, 48, 16);
++        init_lf_armv6(14, dsp->loop_filter_mix2[1][0][1], v, 84, 16);
++        init_lf_armv6(15, dsp->loop_filter_mix2[1][1][1], v, 88, 16);
++    }
++
+     if (have_neon(cpu_flags)) {
+         dsp->loop_filter_8[0][1] = ff_vp9_loop_filter_v_4_8_neon;
+         dsp->loop_filter_8[0][0] = ff_vp9_loop_filter_h_4_8_neon;
+--- /dev/null
++++ b/libavcodec/arm/vp9lpf_armv6.S
+@@ -0,0 +1,590 @@
++/*
++ * VP9 loop filter, ARMv6 SIMD (8 bpp)
++ *
++ * Copyright (c) 2026 Viktor Krapivin
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/arm/asm.S"
++
++@ Four pixels along the edge are filtered at once, one per byte of a word.
++@ A group is copied into a stack buffer of 16 words B[0..15] (one word per
++@ pixel position across the edge: B[0] = p7 ... B[7] = p0, B[8] = q0 ...
++@ B[15] = q7).  The filter core reads B and writes the rows it changes to
++@ OPTR + i * OSTR (i = index into B).  The v filters write the frame
++@ directly, the h filters write a transposed copy O that is transposed
++@ back afterwards.  Rows are only written with full words, so the frame
++@ pointer and the stride must be multiples of 4; otherwise the C function
++@ is called (ff_vp9_lf_armv6_fallback, filled in by the init code).
++
++.equ    FR_B,     0             @ 16 words, original pixels
++.equ    FR_O,     64            @ 16 words, output for the h filters
++.equ    FR_E,     128           @ E, I, H replicated to all 4 bytes
++.equ    FR_I,     132
++.equ    FR_H,     136
++.equ    FR_OPTR,  140
++.equ    FR_OSTR,  144
++.equ    FR_LR,    148
++.equ    FR_M8,    152
++.equ    FR_M16,   156
++.equ    FR_HEV,   160
++.equ    FR_DST,   164
++.equ    FR_STR,   168
++.equ    FR_BASE,  172
++.equ    FR_EIH,   176           @ E, I, H as passed
++.equ    FR_SIZE,  192
++
++.macro  transpose       o3,  o2,  o1,  o0,  i0,  i1,  i2,  i3
++        uxtb16          \o1, \i1                @ xx 12 xx 10
++        uxtb16          \o0, \i0                @ xx 02 xx 00
++        uxtb16          \o3, \i3                @ xx 32 xx 30
++        uxtb16          \o2, \i2                @ xx 22 xx 20
++        orr             \o1, \o0, \o1, lsl #8   @ 12 02 10 00
++        orr             \o3, \o2, \o3, lsl #8   @ 32 22 30 20
++
++        uxtb16          \i1, \i1, ror #8        @ xx 13 xx 11
++        uxtb16          \i3, \i3, ror #8        @ xx 33 xx 31
++        uxtb16          \i0, \i0, ror #8        @ xx 03 xx 01
++        uxtb16          \i2, \i2, ror #8        @ xx 23 xx 21
++        orr             \i0, \i0, \i1, lsl #8   @ 13 03 11 01
++        orr             \i2, \i2, \i3, lsl #8   @ 33 23 31 21
++
++        pkhtb           \o2, \o3, \o1, asr #16  @ 32 22 12 02
++        pkhbt           \o0, \o1, \o3, lsl #16  @ 30 20 10 00
++        pkhtb           \o3, \i2, \i0, asr #16  @ 33 23 13 03
++        pkhbt           \o1, \i0, \i2, lsl #16  @ 31 21 11 01
++.endm
++
++@ acc |= |a - b|, t is clobbered
++.macro  absor           acc, a,   b,   t
++        uqsub8          \t,  \a,  \b
++        orr             \acc, \acc, \t
++        uqsub8          \t,  \b,  \a
++        orr             \acc, \acc, \t
++.endm
++
++@ d = |a - b|, t is clobbered
++.macro  absd            d,   a,   b,   t
++        uqsub8          \d,  \a,  \b
++        uqsub8          \t,  \b,  \a
++        orr             \d,  \d,  \t
++.endm
++
++@ Smoothing filters (filter8 / filter16) on 16-bit lanes.
++@ r8/r9: running window sum (even/odd bytes) including the rounding term,
++@ r10 = 0x00ff00ff, r11 = output pointer, lr = output stride.
++@ Output row i: ((sum + B[i]) >> sh), merged under GE if merge.
++.macro  sm_out          i,   sh,  merge
++        ldr             r0,  [sp, #FR_B + 4*(\i)]
++        uxtab16         r1,  r8,  r0
++        uxtab16         r2,  r9,  r0,  ror #8
++        and             r1,  r10, r1,  lsr #\sh
++        and             r2,  r10, r2,  lsr #\sh
++        orr             r1,  r1,  r2,  lsl #8
++  .if \merge
++        ldr             r0,  [r11]
++        sel             r1,  r1,  r0
++  .endif
++        str_post        r1,  r11, lr
++.endm
++
++@ sum += B[i]
++.macro  sm_add          i
++        ldr             r0,  [sp, #FR_B + 4*(\i)]
++        uxtab16         r8,  r8,  r0
++        uxtab16         r9,  r9,  r0,  ror #8
++.endm
++
++@ sum -= B[i]
++.macro  sm_sub          i
++        ldr             r0,  [sp, #FR_B + 4*(\i)]
++        uxtb16          r1,  r0
++        uxtb16          r2,  r0,  ror #8
++        sub             r8,  r8,  r1
++        sub             r9,  r9,  r2
++.endm
++
++@ sum += (re, ro) / sum -= (re, ro)
++.macro  sm_addr         re,  ro
++        add             r8,  r8,  \re
++        add             r9,  r9,  \ro
++.endm
++.macro  sm_subr         re,  ro
++        sub             r8,  r8,  \re
++        sub             r9,  r9,  \ro
++.endm
++
++@ filter8 on rows B[5..10] (p2..q2)
++.macro  filter8         merge
++        ldr             r0,  [sp, #FR_B + 4*4]
++        ldr             r1,  [sp, #FR_B + 4*11]
++        uxtb16          r4,  r0                 @ p3 even
++        uxtb16          r5,  r0,  ror #8        @ p3 odd
++        uxtb16          r6,  r1                 @ q3 even
++        uxtb16          r7,  r1,  ror #8        @ q3 odd
++        add             r8,  r4,  r4,  lsl #1   @ 3 * p3
++        add             r9,  r5,  r5,  lsl #1
++        mov             r3,  #4
++        orr             r3,  r3,  r3,  lsl #16
++        add             r8,  r8,  r3
++        add             r9,  r9,  r3
++        sm_add          5
++        sm_add          6
++        sm_add          7
++        sm_add          8
++        ldr             r11, [sp, #FR_OPTR]
++        ldr             lr,  [sp, #FR_OSTR]
++        mov             r10, #0xff
++        orr             r10, r10, #0xff0000
++        add             r11, r11, lr,  lsl #2
++        add             r11, r11, lr            @ row 5
++  .if \merge
++        ldr             r0,  [sp, #FR_M8]
++        uadd8           r0,  r0,  r0            @ GE = m8
++  .endif
++        sm_out          5,  3, \merge
++        sm_subr         r4,  r5
++        sm_add          9
++        sm_out          6,  3, \merge
++        sm_subr         r4,  r5
++        sm_add          10
++        sm_out          7,  3, \merge
++        sm_subr         r4,  r5
++        sm_addr         r6,  r7
++        sm_out          8,  3, \merge
++        sm_sub          5
++        sm_addr         r6,  r7
++        sm_out          9,  3, \merge
++        sm_sub          6
++        sm_addr         r6,  r7
++        sm_out          10, 3, \merge
++.endm
++
++@ filter16 on rows B[1..14] (p6..q6)
++.macro  filter16        merge
++        ldr             r0,  [sp, #FR_B + 4*0]
++        ldr             r1,  [sp, #FR_B + 4*15]
++        uxtb16          r4,  r0                 @ p7 even
++        uxtb16          r5,  r0,  ror #8        @ p7 odd
++        uxtb16          r6,  r1                 @ q7 even
++        uxtb16          r7,  r1,  ror #8        @ q7 odd
++        rsb             r8,  r4,  r4,  lsl #3   @ 7 * p7
++        rsb             r9,  r5,  r5,  lsl #3
++        mov             r3,  #8
++        orr             r3,  r3,  r3,  lsl #16
++        add             r8,  r8,  r3
++        add             r9,  r9,  r3
++        sm_add          1
++        sm_add          2
++        sm_add          3
++        sm_add          4
++        sm_add          5
++        sm_add          6
++        sm_add          7
++        sm_add          8
++        ldr             r11, [sp, #FR_OPTR]
++        ldr             lr,  [sp, #FR_OSTR]
++        mov             r10, #0xff
++        orr             r10, r10, #0xff0000
++        add             r11, r11, lr            @ row 1
++  .if \merge
++        ldr             r0,  [sp, #FR_M16]
++        uadd8           r0,  r0,  r0            @ GE = m16
++  .endif
++  .irp i, 1, 2, 3, 4, 5, 6
++        sm_out          \i, 4, \merge
++        sm_subr         r4,  r5
++        sm_add          \i+8
++  .endr
++        sm_out          7,  4, \merge
++        sm_subr         r4,  r5
++        sm_addr         r6,  r7
++  .irp i, 8, 9, 10, 11, 12, 13
++        sm_out          \i, 4, \merge
++        sm_sub          \i-7
++        sm_addr         r6,  r7
++  .endr
++        sm_out          14, 4, \merge
++.endm
++
++@ filter4 on rows B[6..9] (p1..q1) for the lanes in r1 (other lanes
++@ are written back unchanged)
++.macro  filter4
++        ldr             r12, =0x80808080
++        add             r0,  sp,  #FR_B + 4*6
++        ldm             r0,  {r4-r7}            @ p1 p0 q0 q1
++        ldr             lr,  [sp, #FR_HEV]
++        eor             r4,  r4,  r12
++        eor             r5,  r5,  r12
++        eor             r6,  r6,  r12
++        eor             r7,  r7,  r12
++        qsub8           r0,  r4,  r7            @ clip(p1 - q1)
++        qsub8           r2,  r6,  r5            @ clip(q0 - p0)
++        and             r0,  r0,  lr            @ &= hev
++        qadd8           r0,  r0,  r2
++        qadd8           r0,  r0,  r2
++        qadd8           r0,  r0,  r2            @ f = clip(3 * (q0 - p0) + f)
++        and             r0,  r0,  r1            @ f &= mask
++        mov             r3,  #0
++        lsr             r2,  r12, #5            @ 0x04040404
++        sub             r1,  r2,  r12, lsr #7   @ 0x03030303
++        qadd8           r1,  r0,  r1            @ f + 3
++        qadd8           r0,  r0,  r2            @ f + 4
++        shadd8          r1,  r1,  r3
++        shadd8          r0,  r0,  r3
++        shadd8          r1,  r1,  r3
++        shadd8          r0,  r0,  r3
++        shadd8          r1,  r1,  r3            @ f2
++        shadd8          r0,  r0,  r3            @ f1
++        lsr             r2,  r12, #7            @ 0x01010101
++        qadd8           r5,  r5,  r1            @ p0 + f2
++        qsub8           r6,  r6,  r0            @ q0 - f1
++        sadd8           r0,  r0,  r2
++        shadd8          r0,  r0,  r3            @ (f1 + 1) >> 1
++        bic             r0,  r0,  lr            @ &= !hev
++        qadd8           r4,  r4,  r0            @ p1 + f
++        qsub8           r7,  r7,  r0            @ q1 - f
++        ldr             r0,  [sp, #FR_OPTR]
++        ldr             r1,  [sp, #FR_OSTR]
++        eor             r4,  r4,  r12
++        eor             r5,  r5,  r12
++        eor             r6,  r6,  r12
++        eor             r7,  r7,  r12
++        add             r0,  r0,  r1,  lsl #3
++        sub             r0,  r0,  r1,  lsl #1   @ row 6
++        str_post        r4,  r0,  r1
++        str_post        r5,  r0,  r1
++        str_post        r6,  r0,  r1
++        str             r7,  [r0]
++.endm
++
++@ Filter core for one group of four pixels.  Reads B, E, I, H from the
++@ frame, writes changed rows, returns r0 = 0 if nothing was filtered,
++@ 1 if only B[4..11] may have changed, 2 if B[1..14] may have changed.
++@ Clobbers r0-r12, lr.
++.macro  lf_core         wd
++function vp9_lf\wd\()_core_armv6
++        str             lr,  [sp, #FR_LR]
++        add             r12, sp,  #FR_B + 4*4
++        ldm             r12, {r4-r11}           @ p3 p2 p1 p0 q0 q1 q2 q3
++        ldr             r3,  [sp, #FR_I]
++        absd            r0,  r4,  r5,  r1       @ |p3 - p2|
++        uqsub8          r12, r0,  r3
++        absd            r0,  r5,  r6,  r1       @ |p2 - p1|
++        uqsub8          r0,  r0,  r3
++        orr             r12, r12, r0
++        absd            r2,  r6,  r7,  r1       @ |p1 - p0|
++        uqsub8          r0,  r2,  r3
++        orr             r12, r12, r0
++        absd            lr,  r9,  r8,  r1       @ |q1 - q0|
++        uqsub8          r0,  lr,  r3
++        orr             r12, r12, r0
++        absd            r0,  r10, r9,  r1       @ |q2 - q1|
++        uqsub8          r0,  r0,  r3
++        orr             r12, r12, r0
++        absd            r0,  r11, r10, r1       @ |q3 - q2|
++        uqsub8          r0,  r0,  r3
++        orr             r12, r12, r0
++        absd            r0,  r7,  r8,  r1       @ |p0 - q0|
++        uqadd8          r0,  r0,  r0
++        absd            r1,  r6,  r9,  r3       @ |p1 - q1|
++        mov             r3,  #0
++        uhadd8          r1,  r1,  r3
++        uqadd8          r0,  r0,  r1
++        ldr             r1,  [sp, #FR_E]
++        uqsub8          r0,  r0,  r1
++        orr             r12, r12, r0
++        usub8           r0,  r3,  r12
++        mvn             r1,  #0
++        sel             r12, r1,  r3            @ fm
++        cmp             r12, #0
++        beq             90f
++        ldr             r0,  [sp, #FR_H]
++        uqsub8          r1,  r2,  r0
++        uqsub8          r0,  lr,  r0
++        orr             r0,  r0,  r1
++        usub8           r0,  r3,  r0
++        mvn             r1,  #0
++        sel             r0,  r3,  r1            @ hev
++        str             r0,  [sp, #FR_HEV]
++  .if \wd == 4
++        mov             r1,  r12
++        filter4
++        mov             r0,  #1
++        ldr             pc,  [sp, #FR_LR]
++  .else
++        orr             r0,  r2,  lr
++        absor           r0,  r4,  r7,  r1       @ |p3 - p0|
++        absor           r0,  r5,  r7,  r1       @ |p2 - p0|
++        absor           r0,  r10, r8,  r1       @ |q2 - q0|
++        absor           r0,  r11, r8,  r1       @ |q3 - q0|
++        ldr             r2,  =0x01010101
++        bic             r0,  r0,  r2
++        usub8           r0,  r3,  r0
++        sel             r0,  r12, r3            @ fm & flat8in
++    .if \wd == 16
++        ldm             sp,  {r4-r6, r9}        @ p7 p6 p5 p4
++        mov             lr,  #0
++        absor           lr,  r4,  r7,  r1
++        absor           lr,  r5,  r7,  r1
++        absor           lr,  r6,  r7,  r1
++        absor           lr,  r9,  r7,  r1
++        add             r1,  sp,  #FR_B + 4*12
++        ldm             r1,  {r4-r6, r9}        @ q4 q5 q6 q7
++        absor           lr,  r4,  r8,  r1
++        absor           lr,  r5,  r8,  r1
++        absor           lr,  r6,  r8,  r1
++        absor           lr,  r9,  r8,  r1
++        bic             lr,  lr,  r2
++        usub8           lr,  r3,  lr
++        sel             lr,  r0,  r3            @ m16
++        bic             r0,  r0,  lr            @ m8
++        str             lr,  [sp, #FR_M16]
++    .endif
++        str             r0,  [sp, #FR_M8]
++        bics            r1,  r12, r0
++    .if \wd == 16
++        bic             r1,  r1,  lr            @ m4
++        cmp             r1,  #0
++    .endif
++        beq             1f
++        filter4
++1:
++        ldr             r0,  [sp, #FR_M8]
++        cmp             r0,  #0
++        beq             3f
++        cmn             r0,  #1
++        bne             2f
++        filter8         0
++        b               3f
++2:
++        filter8         1
++3:
++    .if \wd == 16
++        ldr             r0,  [sp, #FR_M16]
++        cmp             r0,  #0
++        beq             5f
++        cmn             r0,  #1
++        bne             4f
++        filter16        0
++        mov             r0,  #2
++        ldr             pc,  [sp, #FR_LR]
++4:
++        filter16        1
++        mov             r0,  #2
++        ldr             pc,  [sp, #FR_LR]
++5:
++    .endif
++        mov             r0,  #1
++        ldr             pc,  [sp, #FR_LR]
++  .endif
++90:
++        mov             r0,  #0
++        ldr             pc,  [sp, #FR_LR]
++        .ltorg
++endfunc
++.endm
++
++lf_core 4
++lf_core 8
++lf_core 16
++
++@ Replicate byte \shift of E, I, H into FR_E/FR_I/FR_H.
++.macro  lf_params       shift
++        add             r0,  sp,  #FR_EIH
++        ldm             r0,  {r0-r2}
++  .if \shift
++        uxtb            r0,  r0,  ror #\shift
++        uxtb            r1,  r1,  ror #\shift
++        uxtb            r2,  r2,  ror #\shift
++  .else
++        uxtb            r0,  r0
++        uxtb            r1,  r1
++        uxtb            r2,  r2
++  .endif
++        orr             r0,  r0,  r0,  lsl #8
++        orr             r1,  r1,  r1,  lsl #8
++        orr             r2,  r2,  r2,  lsl #8
++        orr             r0,  r0,  r0,  lsl #16
++        orr             r1,  r1,  r1,  lsl #16
++        orr             r2,  r2,  r2,  lsl #16
++        add             r3,  sp,  #FR_E
++        stm             r3,  {r0-r2}
++.endm
++
++@ v filter on the 4 pixels at dst + 4 * g
++.macro  lf_v_group      wd,  g
++        ldr             r0,  [sp, #FR_DST]
++        ldr             r1,  [sp, #FR_STR]
++  .if \g
++        add             r0,  r0,  #4*\g
++  .endif
++        sub             r0,  r0,  r1,  lsl #3   @ row p7
++        str             r0,  [sp, #FR_OPTR]
++        str             r1,  [sp, #FR_OSTR]
++  .if \wd == 16
++    .irp r, r4, r5, r6, r7, r8, r9, r10, r11
++        ldr_post        \r,  r0,  r1
++    .endr
++        stm             sp,  {r4-r11}
++    .irp r, r4, r5, r6, r7, r8, r9, r10, r11
++        ldr_post        \r,  r0,  r1
++    .endr
++        add             r2,  sp,  #FR_B + 4*8
++        stm             r2,  {r4-r11}
++  .else
++        add             r0,  r0,  r1,  lsl #2   @ row p3
++    .irp r, r4, r5, r6, r7, r8, r9, r10, r11
++        ldr_post        \r,  r0,  r1
++    .endr
++        add             r2,  sp,  #FR_B + 4*4
++        stm             r2,  {r4-r11}
++  .endif
++        bl              vp9_lf\wd\()_core_armv6
++.endm
++
++@ h filter on the 4 rows starting at dst + 4 * g * stride
++.macro  lf_h_group      wd,  g
++        ldr             r0,  [sp, #FR_DST]
++        ldr             r1,  [sp, #FR_STR]
++  .if \g
++        add             r0,  r0,  r1,  lsl #2
++        str             r0,  [sp, #FR_DST]
++  .endif
++        add             r2,  sp,  #FR_O
++        mov             r3,  #4
++        str             r2,  [sp, #FR_OPTR]
++        str             r3,  [sp, #FR_OSTR]
++  .if \wd == 16
++        sub             r0,  r0,  #8
++  .else
++        sub             r0,  r0,  #4
++  .endif
++  .irp j, 0, 1, 2, 3
++    .if \wd == 16 || (\j == 1 || \j == 2)
++        mov             r2,  r0
++        ldr_post        r4,  r2,  r1
++        ldr_post        r5,  r2,  r1
++        ldr_post        r6,  r2,  r1
++        ldr             r7,  [r2]
++        add             r0,  r0,  #4
++        transpose       r11, r10, r9,  r8,  r4,  r5,  r6,  r7
++        add             r2,  sp,  #FR_B + 16*\j
++        add             r3,  sp,  #FR_O + 16*\j
++        stm             r2,  {r8-r11}
++        stm             r3,  {r8-r11}
++    .endif
++  .endr
++        bl              vp9_lf\wd\()_core_armv6
++        cmp             r0,  #0
++        beq             80f
++        ldr             r1,  [sp, #FR_STR]
++        ldr             r12, [sp, #FR_DST]
++  .if \wd == 16
++        cmp             r0,  #1
++        beq             81f
++        sub             r12, r12, #8
++        lf_h_store      0
++        lf_h_store      1
++        lf_h_store      2
++        lf_h_store      3
++        b               80f
++81:
++  .endif
++        sub             r12, r12, #4
++        lf_h_store      1
++        lf_h_store      2
++80:
++.endm
++
++@ transpose back block j of O and store it at r12 (4 rows, stride r1),
++@ advance r12 by 4
++.macro  lf_h_store      j
++        add             r3,  sp,  #FR_O + 16*\j
++        ldm             r3,  {r4-r7}
++        transpose       r11, r10, r9,  r8,  r4,  r5,  r6,  r7
++        mov             r2,  r12
++        str_post        r8,  r2,  r1
++        str_post        r9,  r2,  r1
++        str_post        r10, r2,  r1
++        str             r11, [r2]
++        add             r12, r12, #4
++.endm
++
++@ dir, name, index into the fallback table, width of the first and second
++@ half (0: no second half), shift of the parameters for the second half
++.macro  lf_func         dir, name, idx, wd1, wd2, shift2
++function ff_vp9_loop_filter_\dir\()_\name\()_armv6, export=1
++        orr             r12, r0,  r1
++        tst             r12, #3
++        bne             99f
++        push            {r4-r11, lr}
++        ldr             r12, [sp, #36]          @ H
++        sub             sp,  sp,  #FR_SIZE
++        str             r0,  [sp, #FR_DST]
++        str             r1,  [sp, #FR_STR]
++        str             r2,  [sp, #FR_EIH]
++        str             r3,  [sp, #FR_EIH + 4]
++        str             r12, [sp, #FR_EIH + 8]
++        lf_params       0
++  .ifc \dir, v
++        lf_v_group      \wd1, 0
++        lf_v_group      \wd1, 1
++    .if \wd2
++      .if \shift2
++        lf_params       \shift2
++      .endif
++        lf_v_group      \wd2, 2
++        lf_v_group      \wd2, 3
++    .endif
++  .else
++        lf_h_group      \wd1, 0
++        lf_h_group      \wd1, 1
++    .if \wd2
++      .if \shift2
++        lf_params       \shift2
++      .endif
++        lf_h_group      \wd2, 1
++        lf_h_group      \wd2, 1
++    .endif
++  .endif
++        add             sp,  sp,  #FR_SIZE
++        pop             {r4-r11, pc}
++99:
++        movrel          r12, X(ff_vp9_lf_armv6_fallback)
++        ldr             pc,  [r12, #4*\idx]
++        .ltorg
++endfunc
++.endm
++
++lf_func h, 4_8,   0, 4,  0,  0
++lf_func h, 8_8,   1, 8,  0,  0
++lf_func h, 16_8,  2, 16, 0,  0
++lf_func h, 16_16, 3, 16, 16, 0
++lf_func h, 44_16, 4, 4,  4,  8
++lf_func h, 48_16, 5, 4,  8,  8
++lf_func h, 84_16, 6, 8,  4,  8
++lf_func h, 88_16, 7, 8,  8,  8
++lf_func v, 4_8,   8, 4,  0,  0
++lf_func v, 8_8,   9, 8,  0,  0
++lf_func v, 16_8,  10, 16, 0, 0
++lf_func v, 16_16, 11, 16, 16, 0
++lf_func v, 44_16, 12, 4,  4,  8
++lf_func v, 48_16, 13, 4,  8,  8
++lf_func v, 84_16, 14, 8,  4,  8
++lf_func v, 88_16, 15, 8,  8,  8
+--- /dev/null
++++ b/libavcodec/arm/vp9mc_armv6.S
+@@ -0,0 +1,339 @@
++/*
++ * VP9 8-tap subpel motion compensation, ARMv6 SIMD (8 bpp)
++ *
++ * Copyright (c) 2026 Viktor Krapivin
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/arm/asm.S"
++
++@ Source pointers may have any alignment; only aligned words are loaded.
++@ dst and dst_stride must be multiples of 4 (checked by the C wrappers).
++@ The vertical pass works on an intermediate buffer with a row pitch of
++@ 64 bytes (at most 32 pixels) that holds each row as 16-bit lanes: per group of 4 pixels
++@ x..x+3 one word (x, x+2) and one word (x+1, x+3).
++
++.equ    VP9_TMP_PITCH, 64
++
++@ rounding average of the bytes of \a and \b into \a, \b is clobbered
++.macro  avg4            a,   b
++        mvn             \a,  \a
++        mvn             \b,  \b
++        uhadd8          \a,  \a,  \b
++        mvn             \a,  \a
++.endm
++
++@ void ff_vp9_8tap_h_{put,avg,tmp}_armv6(uint8_t *dst, ptrdiff_t dst_stride,
++@                                        const uint8_t *src, ptrdiff_t src_stride,
++@                                        int w, int h, const int16_t *filter)
++@ w is a multiple of 4.  tmp writes the 16-bit lane format with pitch
++@ VP9_TMP_PITCH (dst_stride is ignored).
++.equ    HF_BUF,   0             @ aligned copy of one source row, 80 bytes
++.equ    HF_DST,   80
++.equ    HF_SRC,   84
++.equ    HF_H,     88
++.equ    HF_W,     92
++.equ    HF_DSTR,  96
++.equ    HF_END,   100
++.equ    HF_SIZE,  108           @ + 36 pushed = 144, keeps sp 8-aligned
++
++.macro  h8tap           mode
++function ff_vp9_8tap_h_\mode\()_armv6, export=1
++        push            {r4-r11, lr}
++        ldr             r12, [sp, #44]          @ filter
++        sub             sp,  sp,  #HF_SIZE
++        ldm             r12, {r4-r7}            @ c1c0 c3c2 c5c4 c7c6
++        pkhbt           r8,  r4,  r5,  lsl #16  @ c2 c0
++        pkhtb           r5,  r5,  r4,  asr #16  @ c3 c1
++        pkhbt           r9,  r6,  r7,  lsl #16  @ c6 c4
++        pkhtb           r7,  r7,  r6,  asr #16  @ c7 c5
++        mov             r4,  r8
++        mov             r6,  r9
++        ldr             r12, [sp, #HF_SIZE + 40] @ h
++        ldr             r8,  [sp, #HF_SIZE + 36] @ w
++        sub             r2,  r2,  #3
++  .ifc \mode, tmp
++        mov             r1,  #VP9_TMP_PITCH
++  .endif
++        str             r12, [sp, #HF_H]
++        str             r8,  [sp, #HF_W]
++        str             r1,  [sp, #HF_DSTR]
++        b               2f
++1:
++        ldr             r0,  [sp, #HF_DST]
++        ldr             r2,  [sp, #HF_SRC]
++        ldr             r1,  [sp, #HF_DSTR]
++        add             r0,  r0,  r1
++        add             r2,  r2,  r3
++2:
++        str             r0,  [sp, #HF_DST]
++        str             r2,  [sp, #HF_SRC]
++        mov             lr,  r0
++        tst             r2,  #3
++        beq             4f
++        @ misaligned row: copy w + 8 bytes to the aligned buffer
++        ldr             r12, [sp, #HF_W]
++        and             r1,  r2,  #3
++        bic             r0,  r2,  #3
++        lsl             r1,  r1,  #3            @ shift
++        rsb             r9,  r1,  #32
++        add             r12, r12, #8
++        add             r10, sp,  #HF_BUF
++        ldr             r8,  [r0], #4
++3:
++        ldr             r11, [r0], #4
++        lsr             r8,  r8,  r1
++        orr             r8,  r8,  r11, lsl r9
++        str             r8,  [r10], #4
++        subs            r12, r12, #4
++        mov             r8,  r11
++        bne             3b
++        add             r2,  sp,  #HF_BUF
++4:
++        ldr             r12, [sp, #HF_W]
++  .ifc \mode, tmp
++        add             r12, lr,  r12, lsl #1
++  .else
++        add             r12, lr,  r12
++  .endif
++        str             r12, [sp, #HF_END]
++5:
++        ldr             r0,  [r2], #4           @ b[x..x+3]
++        ldr             r1,  [r2]               @ b[x+4..x+7]
++        uxtb16          r12, r0                 @ P0 = b[x+2] b[x]
++        smuad           r8,  r12, r4
++        uxtb16          r12, r0,  ror #8        @ P1
++        smuad           r9,  r12, r4
++        smlad           r8,  r12, r5,  r8
++        lsr             r0,  r0,  #16
++        orr             r0,  r0,  r1,  lsl #16  @ b[x+2..x+5]
++        uxtb16          r12, r0                 @ P2
++        smuad           r10, r12, r4
++        smlad           r9,  r12, r5,  r9
++        uxtb16          r12, r0,  ror #8        @ P3
++        smuad           r11, r12, r4
++        smlad           r10, r12, r5,  r10
++        uxtb16          r12, r1                 @ P4
++        smlad           r8,  r12, r6,  r8
++        smlad           r11, r12, r5,  r11
++        uxtb16          r12, r1,  ror #8        @ P5
++        ldr             r0,  [r2, #4]           @ b[x+8..x+11]
++        smlad           r8,  r12, r7,  r8
++        smlad           r9,  r12, r6,  r9
++        lsr             r1,  r1,  #16
++        orr             r1,  r1,  r0,  lsl #16  @ b[x+6..x+9]
++        uxtb16          r12, r1                 @ P6
++        smlad           r9,  r12, r7,  r9
++        smlad           r10, r12, r6,  r10
++        uxtb16          r12, r1,  ror #8        @ P7
++        smlad           r10, r12, r7,  r10
++        smlad           r11, r12, r6,  r11
++        uxtb16          r12, r0                 @ P8
++        smlad           r11, r12, r7,  r11
++        add             r8,  r8,  #64
++        add             r9,  r9,  #64
++        add             r10, r10, #64
++        add             r11, r11, #64
++        usat            r8,  #8,  r8,  asr #7
++        usat            r9,  #8,  r9,  asr #7
++        usat            r10, #8,  r10, asr #7
++        usat            r11, #8,  r11, asr #7
++  .ifc \mode, tmp
++        orr             r8,  r8,  r10, lsl #16
++        orr             r9,  r9,  r11, lsl #16
++        strd            r8,  r9,  [lr], #8
++  .else
++        orr             r8,  r8,  r9,  lsl #8
++        orr             r8,  r8,  r10, lsl #16
++        orr             r8,  r8,  r11, lsl #24
++    .ifc \mode, avg
++        ldr             r0,  [lr]
++        avg4            r8,  r0
++    .endif
++        str             r8,  [lr], #4
++  .endif
++        ldr             r0,  [sp, #HF_END]
++        cmp             lr,  r0
++        bne             5b
++
++        ldr             r12, [sp, #HF_H]
++        subs            r12, r12, #1
++        str             r12, [sp, #HF_H]
++        bne             1b
++
++        add             sp,  sp,  #HF_SIZE
++        pop             {r4-r11, pc}
++endfunc
++.endm
++
++h8tap   put
++h8tap   avg
++h8tap   tmp
++
++@ void ff_vp9_8tap_split_armv6(uint8_t *tmp, const uint8_t *src,
++@                              ptrdiff_t src_stride, int w, int h)
++@ converts h rows of w pixels to the 16-bit lane format
++function ff_vp9_8tap_split_armv6, export=1
++        push            {r4-r11, lr}
++        ldr             lr,  [sp, #36]          @ h
++        and             r4,  r1,  #3
++        lsl             r4,  r4,  #3            @ shift
++        rsb             r5,  r4,  #32
++        bic             r1,  r1,  #3
++1:
++        mov             r6,  r0
++        mov             r7,  r1
++        mov             r12, r3
++        cmp             r4,  #0
++        bne             3f
++2:
++        ldr             r8,  [r7], #4
++        subs            r12, r12, #4
++        uxtb16          r10, r8
++        uxtb16          r11, r8,  ror #8
++        strd            r10, r11, [r6], #8
++        bne             2b
++        b               4f
++3:
++        ldr             r8,  [r7], #4
++31:
++        ldr             r9,  [r7], #4
++        lsr             r8,  r8,  r4
++        orr             r8,  r8,  r9,  lsl r5
++        uxtb16          r10, r8
++        uxtb16          r11, r8,  ror #8
++        strd            r10, r11, [r6], #8
++        subs            r12, r12, #4
++        mov             r8,  r9
++        bne             31b
++4:
++        add             r0,  r0,  #VP9_TMP_PITCH
++        add             r1,  r1,  r2
++        subs            lr,  lr,  #1
++        bne             1b
++        pop             {r4-r11, pc}
++endfunc
++
++@ void ff_vp9_8tap_v_{put,avg}_armv6(uint8_t *dst, ptrdiff_t dst_stride,
++@                                    const uint8_t *tmp, int w, int h,
++@                                    const int16_t *filter)
++@ tmp points to the first of the h + 7 input rows.
++@ Two pixels per register are filtered with mul/mla: with the bias
++@ 0x4040 per lane (64 rounding + 128 * 128) both 16-bit lanes of the
++@ 32-bit sum stay in 0..65535 for every VP9 filter, so the lanes are exact.
++.equ    VF_DST,   0
++.equ    VF_STR,   4
++.equ    VF_TMP,   8
++.equ    VF_W,     12
++.equ    VF_H,     16
++.equ    VF_END,   20
++.equ    VF_SIZE,  28            @ + 36 pushed = 64
++
++.macro  v8tap           mode
++function ff_vp9_8tap_v_\mode\()_armv6, export=1
++        push            {r4-r11, lr}
++        sub             sp,  sp,  #VF_SIZE
++        ldr             r12, [sp, #VF_SIZE + 40] @ filter
++        ldr             lr,  [sp, #VF_SIZE + 36] @ h
++        str             r1,  [sp, #VF_STR]
++        str             r3,  [sp, #VF_W]
++        str             lr,  [sp, #VF_H]
++        ldrsh           r4,  [r12, #2]
++        ldrsh           r5,  [r12, #4]
++        ldrsh           r6,  [r12, #6]
++        ldrsh           r7,  [r12, #8]
++        ldrsh           r8,  [r12, #10]
++        ldrsh           r9,  [r12, #12]
++        ldrsh           r1,  [r12, #14]
++        ldrsh           r3,  [r12]
++        str             r1,  [sp, #VF_END + 4]  @ c7
++        mov             r1,  r2
++1:
++        str             r0,  [sp, #VF_DST]
++        str             r1,  [sp, #VF_TMP]
++        ldr             r12, [sp, #VF_W]
++        mov             lr,  r0
++        add             r12, r0,  r12
++        str             r12, [sp, #VF_END]
++        mov             r12, r1
++        ldr             r2,  [sp, #VF_END + 4]  @ c7
++2:
++        ldrd            r10, r11, [r12], #VP9_TMP_PITCH
++        mul             r0,  r10, r3
++        mul             r1,  r11, r3
++        ldrd            r10, r11, [r12], #VP9_TMP_PITCH
++        mla             r0,  r10, r4,  r0
++        mla             r1,  r11, r4,  r1
++        ldrd            r10, r11, [r12], #VP9_TMP_PITCH
++        mla             r0,  r10, r5,  r0
++        mla             r1,  r11, r5,  r1
++        ldrd            r10, r11, [r12], #VP9_TMP_PITCH
++        mla             r0,  r10, r6,  r0
++        mla             r1,  r11, r6,  r1
++        ldrd            r10, r11, [r12], #VP9_TMP_PITCH
++        mla             r0,  r10, r7,  r0
++        mla             r1,  r11, r7,  r1
++        ldrd            r10, r11, [r12], #VP9_TMP_PITCH
++        mla             r0,  r10, r8,  r0
++        mla             r1,  r11, r8,  r1
++        ldrd            r10, r11, [r12], #VP9_TMP_PITCH
++        mla             r0,  r10, r9,  r0
++        mla             r1,  r11, r9,  r1
++        ldrd            r10, r11, [r12]
++        mla             r0,  r10, r2,  r0
++        mla             r1,  r11, r2,  r1
++        ldr             r10, =0x40404040
++        sub             r12, r12, #7*VP9_TMP_PITCH - 8
++        add             r0,  r0,  r10
++        add             r1,  r1,  r10
++        ldr             r10, =0x01ff01ff
++        and             r0,  r10, r0,  lsr #7
++        and             r1,  r10, r1,  lsr #7
++        ldr             r10, =0x00800080
++        ssub16          r0,  r0,  r10
++        ssub16          r1,  r1,  r10
++        usat16          r0,  #8,  r0
++        usat16          r1,  #8,  r1
++        orr             r0,  r0,  r1,  lsl #8
++  .ifc \mode, avg
++        ldr             r10, [lr]
++        avg4            r0,  r10
++  .endif
++        ldr             r11, [sp, #VF_END]
++        str             r0,  [lr], #4
++        cmp             lr,  r11
++        bne             2b
++
++        ldr             r0,  [sp, #VF_DST]
++        ldr             r1,  [sp, #VF_TMP]
++        ldr             r11, [sp, #VF_STR]
++        ldr             r10, [sp, #VF_H]
++        add             r1,  r1,  #VP9_TMP_PITCH
++        add             r0,  r0,  r11
++        subs            r10, r10, #1
++        str             r10, [sp, #VF_H]
++        bne             1b
++
++        add             sp,  sp,  #VF_SIZE
++        pop             {r4-r11, pc}
++        .ltorg
++endfunc
++.endm
++
++v8tap   put
++v8tap   avg

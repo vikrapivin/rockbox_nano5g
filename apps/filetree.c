@@ -44,6 +44,9 @@
 #include "misc.h"
 #include "strnatcmp.h"
 #include "keyboard.h"
+#ifdef IPOD_NANO5G
+#include "mp4video.h"
+#endif
 
 #ifdef HAVE_MULTIVOLUME
 #include "mv.h"
@@ -583,6 +586,20 @@ int ft_enter(struct tree_context* c)
 
     int file_attr = file->attr;
     ft_assemble_path(buf, sizeof(buf), c->currdir, file->name);
+#ifdef IPOD_NANO5G
+    bool video_mp4 = false;
+    const char *extension = strrchr(buf, '.');
+    if (!(file_attr & ATTR_DIRECTORY) && extension && !strcasecmp(extension, ".mp4")) {
+        int fd = open(buf, O_RDONLY);
+        if (fd >= 0) {
+            video_mp4 = mp4_has_video_track(fd);
+            close(fd);
+        }
+        /* Preserve music-only MP4 behavior. Video enters the existing viewer
+         * launch path, without changing the cached directory entry. */
+        if (video_mp4) file_attr &= ~FILE_ATTR_MASK;
+    }
+#endif
     if (file_attr & ATTR_DIRECTORY) {
         memcpy(c->currdir, buf, sizeof(c->currdir));
         if ( c->dirlevel < MAX_DIR_LEVELS )
@@ -801,7 +818,12 @@ int ft_enter(struct tree_context* c)
                     return rc;
                 }
 
-                plugin = filetype_get_plugin(file->attr, plugin_path, sizeof(plugin_path));
+#ifdef IPOD_NANO5G
+                if (video_mp4)
+                    plugin = VIEWERS_DIR "/nanovideo.rock";
+                else
+#endif
+                    plugin = filetype_get_plugin(file->attr, plugin_path, sizeof(plugin_path));
                 if (plugin)
                 {
 #ifdef PLUGINS_RUN_IN_BROWSER /* Stay in the filetree to run a plugin */

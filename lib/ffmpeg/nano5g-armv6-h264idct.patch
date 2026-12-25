@@ -1,0 +1,290 @@
+diff -ruN trypatch/libavcodec/arm/Makefile trypatch2/libavcodec/arm/Makefile
+--- a/libavcodec/arm/Makefile	2026-11-08 06:23:20.919262002 +0000
++++ b/libavcodec/arm/Makefile	2026-11-08 06:23:21.015262002 +0000
+@@ -67,7 +67,8 @@
+ ARMV6-OBJS-$(CONFIG_AC3DSP)            += arm/ac3dsp_armv6.o
+ ARMV6-OBJS-$(CONFIG_H264CHROMA)        += arm/h264chroma_armv6.o
+ ARMV6-OBJS-$(CONFIG_H264DSP)           += arm/h264dsp_armv6.o         \
+-                                          arm/h264weight_armv6.o
++                                          arm/h264weight_armv6.o        \
++                                          arm/h264idct_armv6.o
+ ARMV6-OBJS-$(CONFIG_H264QPEL)          += arm/h264qpel_armv6.o
+ ARMV6-OBJS-$(CONFIG_HPELDSP)           += arm/hpeldsp_init_armv6.o      \
+                                           arm/hpeldsp_armv6.o
+diff -ruN trypatch/libavcodec/arm/h264dsp_init_arm.c trypatch2/libavcodec/arm/h264dsp_init_arm.c
+--- a/libavcodec/arm/h264dsp_init_arm.c	2026-11-08 06:23:20.864262002 +0000
++++ b/libavcodec/arm/h264dsp_init_arm.c	2026-11-08 06:23:20.958262002 +0000
+@@ -23,6 +23,8 @@
+ #include "libavutil/attributes.h"
+ #include "libavutil/arm/cpu.h"
+ #include "libavcodec/h264dsp.h"
++#include "libavcodec/h264_parse.h"
++#include "libavcodec/h264idct.h"
+ #include "libavcodec/arm/startcode.h"
+ 
+ void ff_h264_v_loop_filter_luma_armv6(uint8_t *pix, ptrdiff_t stride, int alpha,
+@@ -58,6 +60,70 @@
+                                     int height, int log2_den, int weightd,
+                                     int weights, int offset);
+ 
++void ff_h264_idct_add_armv6(uint8_t *dst, int16_t *block, int stride);
++void ff_h264_idct_dc_add_armv6(uint8_t *dst, int16_t *block, int stride);
++void ff_h264_idct8_dc_add_armv6(uint8_t *dst, int16_t *block, int stride);
++
++#if HAVE_ARMV6
++/* Same block walk as the C versions in h264idct_template.c, calling the
++ * ARMv6 4x4 kernels. */
++static void h264_idct_add16_armv6(uint8_t *dst, const int *block_offset,
++                                  int16_t *block, int stride,
++                                  const uint8_t nnzc[5 * 8])
++{
++    for (int i = 0; i < 16; i++) {
++        int nnz = nnzc[scan8[i]];
++        if (nnz) {
++            if (nnz == 1 && block[i * 16])
++                ff_h264_idct_dc_add_armv6(dst + block_offset[i], block + i * 16, stride);
++            else
++                ff_h264_idct_add_armv6(dst + block_offset[i], block + i * 16, stride);
++        }
++    }
++}
++
++static void h264_idct_add16intra_armv6(uint8_t *dst, const int *block_offset,
++                                       int16_t *block, int stride,
++                                       const uint8_t nnzc[5 * 8])
++{
++    for (int i = 0; i < 16; i++) {
++        if (nnzc[scan8[i]])
++            ff_h264_idct_add_armv6(dst + block_offset[i], block + i * 16, stride);
++        else if (block[i * 16])
++            ff_h264_idct_dc_add_armv6(dst + block_offset[i], block + i * 16, stride);
++    }
++}
++
++static void h264_idct8_add4_armv6(uint8_t *dst, const int *block_offset,
++                                  int16_t *block, int stride,
++                                  const uint8_t nnzc[5 * 8])
++{
++    for (int i = 0; i < 16; i += 4) {
++        int nnz = nnzc[scan8[i]];
++        if (nnz) {
++            if (nnz == 1 && block[i * 16])
++                ff_h264_idct8_dc_add_armv6(dst + block_offset[i], block + i * 16, stride);
++            else
++                ff_h264_idct8_add_8_c(dst + block_offset[i], block + i * 16, stride);
++        }
++    }
++}
++
++static void h264_idct_add8_armv6(uint8_t **dest, const int *block_offset,
++                                 int16_t *block, int stride,
++                                 const uint8_t nnzc[15 * 8])
++{
++    for (int j = 1; j < 3; j++) {
++        for (int i = j * 16; i < j * 16 + 4; i++) {
++            if (nnzc[scan8[i]])
++                ff_h264_idct_add_armv6(dest[j - 1] + block_offset[i], block + i * 16, stride);
++            else if (block[i * 16])
++                ff_h264_idct_dc_add_armv6(dest[j - 1] + block_offset[i], block + i * 16, stride);
++        }
++    }
++}
++#endif
++
+ void ff_h264_v_loop_filter_luma_neon(uint8_t *pix, ptrdiff_t stride, int alpha,
+                                      int beta, int8_t *tc0);
+ void ff_h264_h_loop_filter_luma_neon(uint8_t *pix, ptrdiff_t stride, int alpha,
+@@ -126,6 +192,15 @@
+         c->biweight_h264_pixels_tab[0] = ff_h264_biweight_pixels16_armv6;
+         c->biweight_h264_pixels_tab[1] = ff_h264_biweight_pixels8_armv6;
+         c->biweight_h264_pixels_tab[2] = ff_h264_biweight_pixels4_armv6;
++
++        c->h264_idct_add        = ff_h264_idct_add_armv6;
++        c->h264_idct_dc_add     = ff_h264_idct_dc_add_armv6;
++        c->h264_idct8_dc_add    = ff_h264_idct8_dc_add_armv6;
++        c->h264_idct_add16      = h264_idct_add16_armv6;
++        c->h264_idct_add16intra = h264_idct_add16intra_armv6;
++        c->h264_idct8_add4      = h264_idct8_add4_armv6;
++        if (chroma_format_idc <= 1)
++            c->h264_idct_add8   = h264_idct_add8_armv6;
+     }
+ #endif // HAVE_ARMV6
+ }
+diff -ruN trypatch/libavcodec/arm/h264idct_armv6.S trypatch2/libavcodec/arm/h264idct_armv6.S
+--- a/libavcodec/arm/h264idct_armv6.S	1970-01-01 00:00:00.000000000 +0000
++++ b/libavcodec/arm/h264idct_armv6.S	2026-11-08 06:23:20.958262002 +0000
+@@ -0,0 +1,174 @@
++/*
++ * H.264 4x4 IDCT and DC-only add, ARMv6 version (8-bit)
++ * Copyright (C) 2026 Viktor Krapivin
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/arm/asm.S"
++
++/*
++ * Two coefficients per register (16-bit lanes, SADD16/SSUB16/SHADD16).
++ * The first pass wraps to 16 bits exactly like the C code, which stores
++ * it back to the int16_t block.  The second pass is kept in 16 bits as
++ * well; that equals the C result whenever the intermediate values fit in
++ * 16 bits, which the H.264 specification requires of every conforming
++ * bitstream (the same assumption as the other SIMD versions).
++ *
++ * dst and stride must be multiples of 4 (h264dsp.h: "align 4"); other
++ * values are passed on to the C functions.
++ */
++
++@ 1-D 4-point transform of x0..x3 (lane-wise): t0 = x0+x2 + x1+(x3>>1),
++@ x1 = (x0-x2) + ((x1>>1)-x3), x2 = (x0-x2) - ((x1>>1)-x3),
++@ x3 = x0+x2 - (x1+(x3>>1)).  x0 is clobbered; r3 = 0.
++.macro  idct4_1d x0, x1, x2, x3, t0, t1
++        sadd16          \t0, \x0, \x2           @ z0
++        ssub16          \x0, \x0, \x2           @ z1
++        shadd16         \t1, \x1, r3
++        ssub16          \t1, \t1, \x3           @ z2
++        shadd16         \x2, \x3, r3
++        sadd16          \x2, \x1, \x2           @ z3
++        ssub16          \x3, \t0, \x2           @ z0 - z3
++        sadd16          \t0, \t0, \x2           @ z0 + z3
++        sadd16          \x1, \x0, \t1           @ z1 + z2
++        ssub16          \x2, \x0, \t1           @ z1 - z2
++.endm
++
++@ One output row: \x = residual lanes for columns 0 and 2, \y for 1 and 3.
++@ dst row += residual >> 6, clipped; r0 advances by r2.  Temps \t0, \t1.
++.macro  idct_row x, y, t0, t1
++        lsl             \t0, \x,  #16
++        asr             \x,  \x,  #6
++        pkhtb           \x,  \x,  \t0, asr #22  @ x0>>6 | x2>>6
++        lsl             \t0, \y,  #16
++        asr             \y,  \y,  #6
++        pkhtb           \y,  \y,  \t0, asr #22
++        ldr             \t1, [r0]
++        uxtab16         \x,  \x,  \t1
++        uxtab16         \y,  \y,  \t1, ror #8
++        usat16          \x,  #8,  \x
++        usat16          \y,  #8,  \y
++        orr             \x,  \x,  \y,  lsl #8
++        str             \x,  [r0], r2
++.endm
++
++@ void ff_h264_idct_add_armv6(uint8_t *dst, int16_t *block, int stride)
++function ff_h264_idct_add_armv6, export=1
++        orr             r12, r0,  r2
++        tst             r12, #3
++        bne             X(ff_h264_idct_add_8_c)
++        push            {r4-r11, lr}
++        ldm             r1,  {r4-r11}           @ row k: r(4+2k) = c0|c1, r(5+2k) = c2|c3
++        mov             r12, #32
++        sadd16          r4,  r4,  r12           @ block[0] += 32
++        mov             r3,  #0
++        idct4_1d        r4,  r6,  r8,  r10, r12, lr     @ columns 0,1
++        idct4_1d        r5,  r7,  r9,  r11, r4,  lr     @ columns 2,3
++        @ rows: 0 = r12|r4, 1 = r6|r7, 2 = r8|r9, 3 = r10|r11
++        @ transpose to (row 0, row 2) and (row 1, row 3) pairs per column
++        pkhbt           r5,  r12, r8,  lsl #16  @ a00 a20
++        pkhtb           r8,  r8,  r12, asr #16  @ a01 a21
++        pkhbt           r12, r4,  r9,  lsl #16  @ a02 a22
++        pkhtb           r9,  r9,  r4,  asr #16  @ a03 a23
++        pkhbt           r4,  r6,  r10, lsl #16  @ a10 a30
++        pkhtb           r10, r10, r6,  asr #16  @ a11 a31
++        pkhbt           r6,  r7,  r11, lsl #16  @ a12 a32
++        pkhtb           r11, r11, r7,  asr #16  @ a13 a33
++        idct4_1d        r5,  r8,  r12, r9,  r7,  lr     @ dst columns 0,2
++        idct4_1d        r4,  r10, r6,  r11, r5,  lr     @ dst columns 1,3
++        idct_row        r7,  r5,  r4,  lr
++        idct_row        r8,  r10, r4,  lr
++        idct_row        r12, r6,  r4,  lr
++        idct_row        r9,  r11, r4,  lr
++        mov             r4,  #0
++        mov             r5,  #0
++        mov             r6,  #0
++        mov             r7,  #0
++        stm             r1!, {r4-r7}
++        stm             r1,  {r4-r7}
++        pop             {r4-r11, pc}
++endfunc
++
++@ r3 = dc: r12 = max(dc,0) x4, r3 = max(-dc,0) x4 (each clamped to 255)
++.macro  dc_split
++        usat            r12, #8,  r3
++        rsb             r3,  r3,  #0
++        usat            r3,  #8,  r3
++        orr             r12, r12, r12, lsl #8
++        orr             r3,  r3,  r3,  lsl #8
++        orr             r12, r12, r12, lsl #16
++        orr             r3,  r3,  r3,  lsl #16
++.endm
++
++@ void ff_h264_idct_dc_add_armv6(uint8_t *dst, int16_t *block, int stride)
++function ff_h264_idct_dc_add_armv6, export=1
++        orr             r12, r0,  r2
++        tst             r12, #3
++        bne             X(ff_h264_idct_dc_add_8_c)
++        ldrsh           r3,  [r1]
++        mov             r12, #0
++        strh            r12, [r1]
++        add             r3,  r3,  #32
++        asr             r3,  r3,  #6
++        dc_split
++        ldr             r1,  [r0]
++        uqadd8          r1,  r1,  r12
++        uqsub8          r1,  r1,  r3
++        str             r1,  [r0], r2
++        ldr             r1,  [r0]
++        uqadd8          r1,  r1,  r12
++        uqsub8          r1,  r1,  r3
++        str             r1,  [r0], r2
++        ldr             r1,  [r0]
++        uqadd8          r1,  r1,  r12
++        uqsub8          r1,  r1,  r3
++        str             r1,  [r0], r2
++        ldr             r1,  [r0]
++        uqadd8          r1,  r1,  r12
++        uqsub8          r1,  r1,  r3
++        str             r1,  [r0]
++        bx              lr
++endfunc
++
++@ void ff_h264_idct8_dc_add_armv6(uint8_t *dst, int16_t *block, int stride)
++function ff_h264_idct8_dc_add_armv6, export=1
++        orr             r12, r0,  r2
++        tst             r12, #3
++        bne             X(ff_h264_idct8_dc_add_8_c)
++        ldrsh           r3,  [r1]
++        mov             r12, #0
++        strh            r12, [r1]
++        add             r3,  r3,  #32
++        asr             r3,  r3,  #6
++        dc_split
++        push            {r4, lr}
++        mov             lr,  #8
++1:
++        ldr             r1,  [r0]
++        ldr             r4,  [r0, #4]
++        uqadd8          r1,  r1,  r12
++        uqadd8          r4,  r4,  r12
++        uqsub8          r1,  r1,  r3
++        uqsub8          r4,  r4,  r3
++        str             r1,  [r0]
++        str             r4,  [r0, #4]
++        add             r0,  r0,  r2
++        subs            lr,  lr,  #1
++        bne             1b
++        pop             {r4, pc}
++endfunc

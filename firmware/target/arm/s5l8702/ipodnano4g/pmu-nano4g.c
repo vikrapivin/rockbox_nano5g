@@ -102,19 +102,22 @@ void pmu_set_wake_condition(unsigned char condition)
 static struct mutex pmu_sysctrl_mutex;
 static bool standby_requested;
 
-void pmu_set_backlight(unsigned char output, bool on)
+int pmu_set_backlight(unsigned char output, bool on)
 {
+    int rc = 0;
+
     mutex_lock(&pmu_sysctrl_mutex);
     if (!standby_requested)
     {
         /* Clear SYSCTRL bits 4..6 around the LED writes, then restore. */
         unsigned char sysctrl = pmu_read(D1759_REG_SYSCTRL);
-        pmu_write(D1759_REG_SYSCTRL, sysctrl & 0x8f);
-        pmu_write(D1759_REG_LEDOUT, output);
-        pmu_write(D1759_REG_LEDCTL, on ? D1759_LEDCTL_ENABLE : 0);
-        pmu_write(D1759_REG_SYSCTRL, sysctrl);
+        rc |= pmu_write(D1759_REG_SYSCTRL, sysctrl & 0x8f);
+        rc |= pmu_write(D1759_REG_LEDOUT, output);
+        rc |= pmu_write(D1759_REG_LEDCTL, on ? D1759_LEDCTL_ENABLE : 0);
+        rc |= pmu_write(D1759_REG_SYSCTRL, sysctrl);
     }
     mutex_unlock(&pmu_sysctrl_mutex);
+    return rc;
 }
 
 void pmu_enter_standby(void)
@@ -154,6 +157,149 @@ void pmu_write_rtc(unsigned char* buffer)
 }
 #endif
 
+#ifdef IPOD_NANO5G
+static struct mutex pmu_usb_mutex;
+static bool pmu_input_usb;
+static bool pmu_inputs_valid;
+static int pmu_usb_requested = -1;
+static int pmu_usb_applied = -2;
+static long pmu_charge_started;
+
+/* -1: detached; 0: USB suspend; 100/500: input current budget.
+ * The nano 5G OS switches the input off for a suspend,
+ * but leaves it on with the charger off on removal. An incomplete I2C
+ * transaction is retried from the PMU thread. */
+static void pmu_apply_usb_input(int ma)
+{
+    unsigned char system, next;
+    int previous;
+
+    if (ma == pmu_usb_applied)
+        return;
+    /* SYSCTRL also holds the backlight interface bits, which
+     * pmu_set_backlight() clears for a moment */
+    mutex_lock(&pmu_sysctrl_mutex);
+    if (pmu_read_multiple(D1759_REG_SYSCTRL, 1, &system) != 0)
+    {
+        mutex_unlock(&pmu_sysctrl_mutex);
+        return;
+    }
+    next = system & ~D1759_SYSCTRL_INPUTOFF;
+    if (ma == 0)
+        next |= D1759_SYSCTRL_INPUTOFF;
+    /* Once a transaction starts, a failure invalidates the applied state:
+     * even a request for the previous budget must then rewrite it. */
+    previous = pmu_usb_applied;
+    pmu_usb_applied = -2;
+    if (next != system && pmu_write(D1759_REG_SYSCTRL, next) != 0)
+    {
+        mutex_unlock(&pmu_sysctrl_mutex);
+        return;
+    }
+    mutex_unlock(&pmu_sysctrl_mutex);
+
+    if (ma <= 0)
+    {
+        if (pmu_write(D1759_REG_ILIM, 0x00) != 0 ||
+            pmu_write(D1759_REG_CHCTL, 0x00) != 0)
+            return;
+    }
+    else
+    {
+        if (pmu_write(D1759_REG_ILIM, ma >= 500 ? 0x52 : 0x50) != 0 ||
+            pmu_write(D1759_REG_CHCTL, 0x7c) != 0)
+            return;
+        if (previous <= 0)
+            pmu_charge_started = current_tick;
+    }
+    pmu_usb_applied = ma;
+}
+
+/* Called by the USB stack with the budget the host granted. Ignored while
+ * no USB power is present: removal turns the charger off and must win
+ * against a late request from the USB thread. */
+void pmu_set_usblimit(int ma)
+{
+    mutex_lock(&pmu_usb_mutex);
+    if (pmu_input_usb)
+    {
+        pmu_usb_requested = ma < 100 ? 0 : ma >= 500 ? 500 : 100;
+        pmu_apply_usb_input(pmu_usb_requested);
+    }
+    mutex_unlock(&pmu_usb_mutex);
+}
+
+bool pmu_usb_present(void)
+{
+    return pmu_input_usb;
+}
+
+static int pmu_decode_charging_state(unsigned char control,
+                                     unsigned char system,
+                                     const unsigned char status[3])
+{
+    /* USB input usable (the raw VBUS bit while the input is switched off),
+     * charger enabled and input not switched off: the charger is busy
+     * while status B bits 1..2 are set; with both clear it has stopped */
+    bool external = (system & D1759_SYSCTRL_INPUTOFF) ?
+                    (status[0] & D1759_STATUSA_VBUSRAW) :
+                    (status[0] & D1759_STATUSA_VBUS);
+    if (!external || !(control & 0xfc) || (system & D1759_SYSCTRL_INPUTOFF))
+        return PMU_CHARGER_OFF;
+    /* The OS waits 200 ms before it trusts the
+     * charge-complete bits */
+    if (pmu_usb_applied == -2 ||
+        TIME_BEFORE(current_tick, pmu_charge_started + HZ/5))
+        return -1;
+    return (status[1] & 0x06) ? PMU_CHARGER_CHARGING : PMU_CHARGER_CHARGED;
+}
+
+static int pmu_read_charging_state(void)
+{
+    unsigned char control, system, status[3];
+
+    if (pmu_read_multiple(D1759_REG_ILIM, 1, &control) != 0 ||
+        pmu_read_multiple(D1759_REG_SYSCTRL, 1, &system) != 0 ||
+        pmu_read_multiple(D1759_REG_STATUSA, 3, status) != 0)
+        return -1;
+    return pmu_decode_charging_state(control, system, status);
+}
+
+/* No event registers are read or cleared and no charging control is
+ * written */
+bool pmu_get_charge_debug(struct pmu_charge_debug *snapshot)
+{
+    struct pmu_charge_debug d = { .state = -1 };
+    unsigned char control[2];
+    bool valid;
+
+    mutex_lock(&pmu_usb_mutex);
+    d.requested_ma = pmu_usb_requested;
+    d.applied_ma = pmu_usb_applied;
+    valid = pmu_read_multiple(D1759_REG_STATUSA, 3, d.status) == 0 &&
+            pmu_read_multiple(D1759_REG_SYSCTRL, 1, &d.system) == 0 &&
+            pmu_read_multiple(D1759_REG_ILIM, 2, control) == 0;
+    if (valid)
+    {
+        d.control = control[0];
+        d.setting = control[1];
+        d.state = pmu_decode_charging_state(d.control, d.system, d.status);
+    }
+    *snapshot = d;
+    mutex_unlock(&pmu_usb_mutex);
+    return valid;
+}
+
+int pmu_charging_state(void)
+{
+    int state;
+
+    mutex_lock(&pmu_usb_mutex);
+    state = pmu_read_charging_state();
+    mutex_unlock(&pmu_usb_mutex);
+    return state;
+}
+#else
 void pmu_set_usblimit(bool fast_charge)
 {
     unsigned char val = pmu_read(D1759_REG_ILIM) & ~D1759_ILIM_MASK;
@@ -165,6 +311,7 @@ void pmu_set_usblimit(bool fast_charge)
      * 0x54 setting when USB takes over the power budget. */
     pmu_write(D1759_REG_CHCTL, (val & ~D1759_ILIM_MASK) ? 0x04 : 0x00);
 }
+#endif
 
 /*
  * ADC
@@ -271,6 +418,49 @@ void usb_remove_int(void)
 }
 #endif
 
+#ifdef IPOD_NANO5G
+static void pmu_read_inputs(void)
+{
+    unsigned char status[3], system;
+    bool usb_present;
+
+    if (pmu_read_multiple(D1759_REG_SYSCTRL, 1, &system) != 0 ||
+        pmu_read_multiple(D1759_REG_STATUSA, sizeof(status), status) != 0)
+        return;
+
+    usb_present = (system & D1759_SYSCTRL_INPUTOFF) ?
+                  !!(status[0] & D1759_STATUSA_VBUSRAW) :
+                  !!(status[0] & D1759_STATUSA_VBUS);
+    if (usb_present != pmu_input_usb || !pmu_inputs_valid)
+    {
+        /* charger on at 100 mA until a host grants more, off on removal */
+        mutex_lock(&pmu_usb_mutex);
+        pmu_input_usb = usb_present;
+        pmu_usb_requested = usb_present ? 100 : -1;
+        pmu_apply_usb_input(pmu_usb_requested);
+        mutex_unlock(&pmu_usb_mutex);
+
+        /* report changes only: every USB event restarts the idle
+           poweroff timer */
+        if (pmu_input_usb)
+            usb_insert_int();
+        else
+            usb_remove_int();
+    }
+    pmu_inputs_valid = true;
+    mutex_lock(&pmu_usb_mutex);
+    pmu_apply_usb_input(pmu_usb_requested);
+    mutex_unlock(&pmu_usb_mutex);
+
+#ifdef IPOD_ACCESSORY_PROTOCOL
+    pmu_input_accessory = !!(status[0] & D1759_STATUSA_INPUT1);
+#endif
+    pmu_input_holdswitch = !(status[1] & D1759_STATUSB_INPUT2);
+#if CONFIG_CHARGING
+    pmu_input_firewire = !!(status[2] & D1759_STATUSC_INPUT2);
+#endif
+}
+#else
 static void pmu_read_inputs(void)
 {
 #if CONFIG_CHARGING
@@ -301,6 +491,7 @@ static void pmu_read_inputs(void)
     pmu_input_firewire = !!(status[2] & D1759_STATUSC_VADAPTOR);
 #endif
 }
+#endif
 
 static void pmu_eint_isr(struct eic_handler *h)
 {
@@ -348,6 +539,9 @@ void pmu_init(void)
 {
     mutex_init(&pmu_sysctrl_mutex);
     mutex_init(&pmu_adc_mutex);
+#ifdef IPOD_NANO5G
+    mutex_init(&pmu_usb_mutex);
+#endif
     queue_init(&pmu_queue, false);
 
     create_thread(pmu_thread,
@@ -355,14 +549,17 @@ void pmu_init(void)
             "PMU" IF_PRIO(, PRIORITY_SYSTEM) IF_COP(, CPU));
 
     /* Copy the running-state setup performed at OF PMU thread startup:
-     * osos routines at 0x0828d306 (0x0c/0x0e) and 0x0828d2b8 (0x22).
+     * registers 0x0c, 0x0e and 0x22.
      * The functions of these three registers and their bits are unknown;
      * these are observed whole-register values. */
+#ifndef IPOD_NANO5G
+    /* (the nano 5G keeps the regulator setup of its start-up code) */
     pmu_write(D1759_REG_UNK0C, 0x05); /* bits 0 and 2 */
     pmu_write(D1759_REG_UNK0E, 0xd0); /* bits 4, 6 and 7 */
     pmu_write(D1759_REG_UNK22, 0x05); /* bits 0 and 2 */
+#endif
 
-    /* OF interrupt masks from 0x0828d2b8 (1 = masked): 10 fe 2b.
+    /* OF interrupt masks (1 = masked): 10 fe 2b.
      * A: unmask USB, accessory and unidentified events 0, 1, 2, 6, 7.
      * B: unmask Hold only; WARMBOOT stays masked.
      * C: unmask unidentified events 2, 4, 6, 7; FireWire stays masked.
@@ -415,7 +612,7 @@ int pmu_wr(int address, unsigned char val)
     return pmu_wr_multiple(address, 1, &val);
 }
 
-#ifdef BOOTLOADER
+#if defined(BOOTLOADER) && !defined(IPOD_NANO5G)
 /* emcore bootstub pmuwrite, with a spin limit. The Rockbox I2C driver
  * calls udelay(), and the usec timer is not running yet. */
 static int i2c_spin(volatile uint32_t *reg, uint32_t mask, bool set)
@@ -490,6 +687,16 @@ unsigned char pmu_chctl_boot = 0xff;
 
 void pmu_preinit(void)
 {
+#ifdef IPOD_NANO5G
+    /* The nano 5G bootloader runs behind the first-stage loader, whose PMU
+     * state already powers the LCD, NAND and USB, and Apple's images started
+     * from it expect that state: with the regulator and charger setup below
+     * the USB PHY stayed dead. Only the interrupts are set up. */
+    pmu_chctl_boot = pmu_rd(D1759_REG_CHCTL);
+    pmu_wr_multiple(D1759_REG_IRQMASKA, 3, "\x50\xFE\x2B");
+    pmu_wr_multiple(D1759_REG_EVENTA, 3, "\xFF\xFF\xFF");
+    return;
+#endif
     pmu_chctl_boot = pmu_rd(D1759_REG_CHCTL);
     pmu_wr(0x14, 0x13);
     pmu_wr(0x15, 0x0d);

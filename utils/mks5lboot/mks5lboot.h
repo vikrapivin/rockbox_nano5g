@@ -41,6 +41,7 @@ extern "C" {
 #define IM3_VERSION     "1.0"
 #define IMG1_IDENT      "8720"
 #define IMG1_VERSION    "2.0"
+#define IMG1_N5G_IDENT  "8730"  /* Nano 5G: same DFU transfer as 8702 */
 #define IM3HDR_SZ       0x800
 #define IM3INFO_SZ      (sizeof(struct Im3Info))
 #define IM3INFOSIGN_SZ  (offsetof(struct Im3Info, info_sign))
@@ -126,6 +127,11 @@ int ipoddfu_send_n4g(int pid, unsigned char *buf, int size,
                                 char* errstr, int errstrsize);
 int ipoddfu_scan(int pid, int *state, int reset,
                                 char* errstr, int errstrsize);
+
+int n5g_restore(char *ipsw, char *wtf, char *fwdfu, char *mse,
+                                char *bootloader, char *rbdir, char *device,
+                                int from_step, char* errstr, int errstrsize);
+int n5g_download(char *dir, char* errstr, int errstrsize);
 void ipoddfu_debug(int debug);
 
 #ifdef __cplusplus

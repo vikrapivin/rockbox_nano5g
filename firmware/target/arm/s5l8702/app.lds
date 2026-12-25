@@ -115,6 +115,10 @@ SECTIONS
     .stack (NOLOAD) :
     {
        *(.stack)
+#if CONFIG_CPU == S5L8730
+       /* Public C interfaces require an 8-byte aligned stack (AAPCS). */
+       . = ALIGN(8);
+#endif
        stackbegin = .;
        _stackbegin = .;
        . += 0x2000;
@@ -161,6 +165,12 @@ SECTIONS
         _pluginbuf = .;
         pluginbuf = .;
     }
+
+#if CONFIG_CPU == S5L8730
+    ASSERT((stackend & 7) == 0, "system stack is not 8-byte aligned")
+    ASSERT((_irqstackend & 7) == 0, "IRQ stack is not 8-byte aligned")
+    ASSERT((_fiqstackend & 7) == 0, "FIQ stack is not 8-byte aligned")
+#endif
 }
 
 #if defined(HAVE_NOCROSSREFS_TO) && defined(HAVE_INIT_ATTR)

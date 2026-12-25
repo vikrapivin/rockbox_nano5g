@@ -69,6 +69,9 @@ struct nand_geometry
     unsigned int userblocks;    /* per bank, as Whimory counts them */
     unsigned int vflspares;     /* VFL reserved blocks per plane */
     bool twoplane;
+#ifdef IPOD_NANO5G
+    uint32_t vendortype;        /* vendor layout of the part, 0 = not known */
+#endif
 };
 
 int nand_read_page(uint32_t bank, uint32_t page, void *databuf,
@@ -126,6 +129,15 @@ uint32_t nand_chip_id(void);
 /* FTL sector where the disk offered to Rockbox and USB begins */
 uint32_t nand_user_disk_start(void);
 const struct nand_geometry *nand_get_geometry(void);
+
+#ifdef IPOD_NANO5G
+/* Logical sectors of the whole FTL disk (from the outer MBR, not the user
+ * disk) */
+int nand_read_flash_sectors(uint32_t lpn, int count, void *buf);
+#if !defined(BOOTLOADER) || defined(NAND_BL_FTL_WRITE)
+int nand_write_flash_sectors(uint32_t lpn, int count, const void *buf);
+#endif
+#endif
 
 /* Bootloader: load the original-firmware image from NAND into dest.
  * Returns 0 after the decrypted body has been copied, or a negative

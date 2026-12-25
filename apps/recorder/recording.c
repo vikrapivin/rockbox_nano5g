@@ -616,6 +616,10 @@ void rec_init_recording_options(struct audio_recording_options *options)
     options->rec_prerecord_time    = global_settings.rec_prerecord_time;
     options->rec_mono_mode         = global_settings.rec_mono_mode;
     options->rec_source_flags      = 0;
+#ifdef IPOD_NANO5G
+    if (global_settings.rec_mic_input)
+        options->rec_source_flags |= SRCF_BUILTIN_MIC;
+#endif
     options->enc_config.rec_format = global_settings.rec_format;
     global_to_encoder_config(&options->enc_config);
 }
@@ -744,6 +748,9 @@ static void trigger_listener(int trigger_status)
 /* Stuff for drawing the screen */
 
 enum rec_list_items_stereo {
+#ifdef HAVE_REC_SOURCE_ITEM
+    ITEM_SOURCE,
+#endif
 #ifndef HAVE_RECORDING_WITHOUT_MONITORING
     ITEM_VOLUME,
 #endif
@@ -765,6 +772,18 @@ enum rec_list_items_stereo {
 
 static int listid_to_enum[ITEM_COUNT];
 
+#ifdef HAVE_REC_SOURCE_ITEM
+/* Switch between microphone and line in; the caller re-initialises the
+ * screen (-1 = done after a settings change). */
+static int toggle_rec_source(void)
+{
+    global_settings.rec_source = global_settings.rec_source == AUDIO_SRC_MIC ?
+                                 AUDIO_SRC_LINEIN : AUDIO_SRC_MIC;
+    settings_save();
+    return -1;
+}
+#endif
+
 static const char* reclist_get_name(int selected_item, void * data,
                                     char * buffer, size_t buffer_len)
 {
@@ -778,6 +797,13 @@ static const char* reclist_get_name(int selected_item, void * data,
 
     switch (listid_to_enum[selected_item])
     {
+#ifdef HAVE_REC_SOURCE_ITEM
+        case ITEM_SOURCE:
+            snprintf(buffer, buffer_len, "%s: %s", str(LANG_RECORDING_SOURCE),
+                     str(global_settings.rec_source == AUDIO_SRC_MIC ?
+                         LANG_RECORDING_SRC_MIC : LANG_LINE_IN));
+            break;
+#endif
 #ifndef HAVE_RECORDING_WITHOUT_MONITORING
         case ITEM_VOLUME:
             snprintf(buffer, buffer_len, "%s: %s", str(LANG_VOLUME),
@@ -1303,6 +1329,9 @@ bool recording_screen(bool no_source)
                 listid_to_enum[listi++] = ITEM_AGC_MODE;
                 listid_to_enum[listi++] = ITEM_AGC_MAXDB;
 #endif
+#ifdef HAVE_REC_SOURCE_ITEM
+                listid_to_enum[listi++] = ITEM_SOURCE;
+#endif
                 listid_to_enum[listi++] = ITEM_FILENAME;
 
                 gui_synclist_set_nb_items(&lists, listi);   /* stereo */
@@ -1395,6 +1424,12 @@ bool recording_screen(bool no_source)
             case ACTION_SETTINGS_INCREPEAT:
                 switch (listid_to_enum[gui_synclist_get_sel_pos(&lists)])
                 {
+#ifdef HAVE_REC_SOURCE_ITEM
+                    case ITEM_SOURCE:
+                        if(!(audio_stat & AUDIO_STATUS_RECORD))
+                            done = toggle_rec_source();
+                        break;
+#endif
 #ifndef HAVE_RECORDING_WITHOUT_MONITORING
                     case ITEM_VOLUME:
                         recording_step_levels(SOUND_VOLUME, 1);
@@ -1467,6 +1502,12 @@ bool recording_screen(bool no_source)
             case ACTION_SETTINGS_DECREPEAT:
                 switch (listid_to_enum[gui_synclist_get_sel_pos(&lists)])
                 {
+#ifdef HAVE_REC_SOURCE_ITEM
+                    case ITEM_SOURCE:
+                        if(!(audio_stat & AUDIO_STATUS_RECORD))
+                            done = toggle_rec_source();
+                        break;
+#endif
 #ifndef HAVE_RECORDING_WITHOUT_MONITORING
                     case ITEM_VOLUME:
                         recording_step_levels(SOUND_VOLUME, -1);
@@ -1585,6 +1626,15 @@ bool recording_screen(bool no_source)
 #endif
             case ACTION_REC_PAUSE:
             case ACTION_REC_NEWFILE:
+#ifdef HAVE_REC_SOURCE_ITEM
+                /* SELECT on the source line switches the input */
+                if(button == ACTION_REC_NEWFILE && !(audio_stat & AUDIO_STATUS_RECORD) &&
+                   listid_to_enum[gui_synclist_get_sel_pos(&lists)] == ITEM_SOURCE)
+                {
+                    done = toggle_rec_source();
+                    break;
+                }
+#endif
                 /* Only act if the mpeg is stopped */
                 if(!(audio_stat & AUDIO_STATUS_RECORD))
                 {

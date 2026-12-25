@@ -139,6 +139,17 @@ void button_queue_post_remove_head(long id, intptr_t data)
 
 bool button_queue_try_post(long button, int data)
 {
+#ifdef IPOD_NANO5G
+    /* A busy UI may still have a scroll or previous click queued. Preserve
+     * each discrete press and release in order: posting only the release
+     * loses the prerequisite for menu/playback actions. Repeats retain the
+     * empty-queue policy below so a slow consumer cannot accumulate them. */
+    if (!(button & BUTTON_REPEAT))
+    {
+        queue_post(&button_queue, button, data);
+        return true;
+    }
+#endif
 #ifdef HAVE_TOUCHSCREEN
     /* one can swipe over the scren very quickly,
      * for this to work we want to forget about old presses and

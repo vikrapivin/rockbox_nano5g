@@ -166,6 +166,7 @@
     #define RWUSIG          (1u<<0)
 
 #define DWC_DSTS            (*((REG32_PTR_T)(OTGBASE + 0x808)))
+    #define SUSPSTS         (1<<0)
 /* reserved */
 #define DWC_DIEPMSK         (*((REG32_PTR_T)(OTGBASE + 0x810)))
 #define DWC_DOEPMSK         (*((REG32_PTR_T)(OTGBASE + 0x814)))

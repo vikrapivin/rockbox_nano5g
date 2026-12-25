@@ -118,7 +118,13 @@ static const struct clocking_mode clk_modes[] =
 static const struct clocking_mode clk_modes[] =
 {
    /* cdiv  hdiv  hprat  hsdiv */    /* CClk  HClk  PClk  SM1Clk  FPS */
+#if CONFIG_CPU == S5L8730
+    /* Preserve the SRAM stage's settings, including SM1_DIV = 2.
+     * System dividers are not changed on this SoC. */
+    { 1,    2,    1,     3 },
+#else
     { 1,    2,    2,     4 },        /* 216   108   54    27      42  */
+#endif
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
     /* Preserve the qualified intermediate step used when changing between
      * the normal and boosted clocks. */
@@ -176,6 +182,9 @@ void irq_handler(void) __attribute__((interrupt ("IRQ"), naked));
 #else
 void irq_handler(void) __attribute__((interrupt ("IRQ")));
 #endif
+#if CONFIG_CPU == S5L8730
+volatile uint32_t vic1_ack_first;
+#endif
 void irq_handler(void)
 {
     /*
@@ -191,10 +200,26 @@ void irq_handler(void)
     uint32_t irqs1 = VIC1IRQSTATUS;
     for (current_irq = 0; irqs0; current_irq++, irqs0 >>= 1)
         if (irqs0 & 1)
+        {
             irqvector[current_irq]();
+#if CONFIG_CPU == S5L8730
+            /* Peripheral acknowledgement alone does not clear this latch. */
+            VIC0EDGE1 = 1u << current_irq;
+#endif
+        }
     for (current_irq = 32; irqs1; current_irq++, irqs1 >>= 1)
         if (irqs1 & 1)
+        {
+#if CONFIG_CPU == S5L8730
+            uint32_t bit = 1u << (current_irq - 32);
+            bool first = vic1_ack_first & bit;
+            if (first) VIC1EDGE1 = bit;
             irqvector[current_irq]();
+            if (!first) VIC1EDGE1 = bit;
+#else
+            irqvector[current_irq]();
+#endif
+        }
     VIC0ADDRESS = NULL;
     VIC1ADDRESS = NULL;
 #ifdef NAKED
@@ -238,6 +263,12 @@ static void nano4g_usec_timer_configure(void)
 
 void system_init(void)
 {
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+    /* The iPod OS sets bits 1:0 of 0x3e00000c = 3 at startup and again in a
+     * second init routine. The
+     * original bootloader never writes it. */
+    *(volatile uint32_t *)0x3e00000c = (*(volatile uint32_t *)0x3e00000c & ~3u) | 3;
+#endif
     /*
      * Bootloader seems to give a blank screen when IRAM1 is disabled
      * - FW 10/13/19
@@ -253,7 +284,9 @@ void system_init(void)
 #if CONFIG_CPU == S5L8720
     nano4g_usec_timer_configure();
 #endif
-#ifndef BOOTLOADER
+    /* nano 5G: runs on the SoC state left by its first-stage loader, so
+     * the nano 3G GPIO/I2C/PMU pre-init is not applied */
+#if !defined(BOOTLOADER) && !defined(IPOD_NANO5G)
     gpio_preinit();
     if (i2c_preinit(0))
         while (1);
@@ -262,14 +295,20 @@ void system_init(void)
     gpio_init();
     eint_init();
     vic_init();
+#if !defined(IPOD_NANO5G) || !defined(BOOTLOADER)
     dma_init();
+#endif
 #ifdef HAVE_SERIAL
     uart_init();
 #endif
 
+#if !defined(IPOD_NANO5G) || !defined(BOOTLOADER)
     VIC0INTENABLE = 1 << IRQ_WHEEL;
+#endif
     VIC0INTENABLE = 1 << IRQ_TIMER;
+#if !defined(IPOD_NANO5G) || !defined(BOOTLOADER)
     VIC0INTENABLE = 1 << IRQ_TIMER32;
+#endif
 #if defined(IPOD_6G)
     VIC0INTENABLE = 1 << IRQ_ATA;
     VIC1INTENABLE = 1 << (IRQ_MMC - 32);
@@ -278,11 +317,19 @@ void system_init(void)
 
 void system_reboot(void)
 {
+#if CONFIG_CPU == S5L8730
+    /* The older SoC watchdog trigger is not the
+     * S5L8730 software-reset sequence. */
+    disable_interrupt(IRQ_FIQ_STATUS);
+    WDTCON = 0;
+    SWRCON = 0xa5;
+#else
     /* Reset the SoC */
     asm volatile("msr CPSR_c, #0xd3   \n"
                  "mov r0, #0x100000   \n");
 
     asm volatile("str r0, [%0]        \n" : : "r"(WDT_BASE));
+#endif
 
     /* Wait for reboot to kick in */
     while(1);
@@ -424,6 +471,13 @@ void set_cpu_frequency(long frequency)
         pmu_set_cpu_voltage(mv);
     vcore_mv = mv;
     restore_irq(irq);
+#elif CONFIG_CPU == S5L8730
+    /* The nano 5G keeps the core voltage its first-stage loader set: the
+     * nano 4G PMU's voltage setting is never written here */
+    if (frequency == CPUFREQ_MAX)
+        set_clocking_level(CLK_BOOST);
+    else
+        set_clocking_level(CLK_UNBOOST);
 #else
     if (frequency == CPUFREQ_MAX)
     {
@@ -446,7 +500,7 @@ static void set_page_tables(void)
     /* map RAM to itself and enable caching for it */
     map_section(0, 0, 0x380, CACHE_ALL);
 
-#ifdef IPOD_NANO4G
+#if defined(IPOD_NANO4G) || defined(IPOD_NANO5G)
     /* map system vector addresses to IRAM0 */
     map_section(IRAM0_ORIG, 0, 1, CACHE_ALL);
 #endif
@@ -468,6 +522,8 @@ void memory_init(void)
 #ifdef BOOTLOADER
 #include <stdbool.h>
 
+/* nano 5G: the SRAM startup configures clocks and SDRAM, see below */
+#ifndef IPOD_NANO5G
 #if CONFIG_CPU == S5L8720
 static bool clkcon1_wait(uint32_t mask)
 {
@@ -760,12 +816,13 @@ static void miu_preinit(bool selfrefreshing)
     sdram_ok = 1;
 #endif
 }
+#endif /* !IPOD_NANO5G */
 
 /* Preliminary HW initialization */
 void system_preinit(void)
 {
     bool hibernated;        // TODO: hibernated -> resuming, or perhaps better warmboot
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
     uint32_t boot_config;
 
     /* Read boot configuration on PDAT3:
@@ -778,13 +835,18 @@ void system_preinit(void)
     boot_config = PDAT3 >> 2;
 #endif
 
+#ifndef IPOD_NANO5G
     if (!syscon_preinit())
         while (1);
+#else
+    /* The SRAM startup configured clocks and SDRAM. Reinitializing them
+     * here would remove the memory from which this loader executes. */
+#endif
     gpio_preinit();
     if (i2c_preinit(0))
         while (1);
 
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
     /* TBC: store boot config into a PMU memory register */
     pmu_wr(0x7f, boot_config);
 #endif
@@ -792,11 +854,15 @@ void system_preinit(void)
 
     pmu_preinit();
 
+#ifndef IPOD_NANO5G
     miu_preinit(hibernated);
 #if CONFIG_CPU == S5L8720
     if (!system_sdram_ok())
         while (1);
 #endif
+#else
+    (void)hibernated;
+#endif /* IPOD_NANO5G */
 }
 
 #endif /* BOOTLOADER */

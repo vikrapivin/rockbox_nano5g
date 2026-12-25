@@ -23,6 +23,9 @@
 #include "lcd.h"
 #include "font.h"
 #include "gcc_extensions.h"
+#ifdef IPOD_NANO5G
+#include "lcd-target.h"
+#endif
 
 #include <get_sp.h>
 #include <backtrace.h>
@@ -96,6 +99,11 @@ void NORETURN_ATTR UIE(unsigned int pc, unsigned int num)
      */
     static bool triggered = false;
 
+#ifdef IPOD_NANO5G
+    /* polled LCD output: the normal update takes a mutex, which panics in
+     * an exception mode and hides this report */
+    lcd_prepare_panic();
+#endif
 #if LCD_DEPTH > 1
     lcd_set_backdrop(NULL);
     lcd_set_drawinfo(DRMODE_SOLID, LCD_BLACK, LCD_WHITE);

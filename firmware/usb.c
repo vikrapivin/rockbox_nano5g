@@ -442,6 +442,7 @@ static void NORETURN_ATTR usb_thread(void)
             /* intentional fallthrough */
         case USB_NOTIFY_SET_CONFIG:
         case USB_NOTIFY_BUS_RESET:
+        case USB_NOTIFY_SUSPEND:
         case USB_NOTIFY_CLASS_DRIVER:
             if(usb_state <= USB_EXTRACTED)
                 break;

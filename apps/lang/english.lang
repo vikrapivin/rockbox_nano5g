@@ -9284,15 +9284,15 @@
   user: core
   <source>
     *: none
-    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Bass Cutoff"
+    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodnano5g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Bass Cutoff"
   </source>
   <dest>
     *: none
-    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Bass Cutoff"
+    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodnano5g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Bass Cutoff"
   </dest>
   <voice>
     *: none
-    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Bass Cutoff"
+    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodnano5g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Bass Cutoff"
   </voice>
 </phrase>
 <phrase>
@@ -9301,15 +9301,15 @@
   user: core
   <source>
     *: none
-    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Treble Cutoff"
+    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodnano5g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Treble Cutoff"
   </source>
   <dest>
     *: none
-    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Treble Cutoff"
+    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodnano5g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Treble Cutoff"
   </dest>
   <voice>
     *: none
-    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Treble Cutoff"
+    gigabeatfx,ipod6g,ipodnano3g,ipodnano4g,ipodnano5g,ipodvideo,mpiohd200,mpiohd300,mrobe100,samsungypcp3: "Treble Cutoff"
   </voice>
 </phrase>
 <phrase>
@@ -17328,5 +17328,56 @@
   <voice>
     *: none
     ipod6g,ipodnano4g: "Click wheel side"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RECORDING_MIC_INPUT
+  desc: nano5g recording microphone selection
+  user: core
+  <source>
+    *: none
+    ipodnano5g: "Microphone input"
+  </source>
+  <dest>
+    *: none
+    ipodnano5g: "Microphone input"
+  </dest>
+  <voice>
+    *: none
+    ipodnano5g: "Microphone input"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RECORDING_HEADSET_MIC
+  desc: nano5g external microphone input
+  user: core
+  <source>
+    *: none
+    ipodnano5g: "Headset microphone"
+  </source>
+  <dest>
+    *: none
+    ipodnano5g: "Headset microphone"
+  </dest>
+  <voice>
+    *: none
+    ipodnano5g: "Headset microphone"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RECORDING_BUILTIN_MIC
+  desc: nano5g internal microphone input
+  user: core
+  <source>
+    *: none
+    ipodnano5g: "Built-in microphone"
+  </source>
+  <dest>
+    *: none
+    ipodnano5g: "Built-in microphone"
+  </dest>
+  <voice>
+    *: none
+    ipodnano5g: "Built-in microphone"
   </voice>
 </phrase>

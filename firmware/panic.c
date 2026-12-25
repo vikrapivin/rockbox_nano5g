@@ -31,6 +31,9 @@
 #include "system.h"
 #include "logf.h"
 #include "rbversion.h"
+#ifdef IPOD_NANO5G
+#include "lcd-target.h"
+#endif
 
 #ifdef HAVE_RB_BACKTRACE
 #include "gcc_extensions.h"
@@ -90,6 +93,10 @@ void panicf( const char *fmt, ...)
 #endif
 #endif /* SIMULATOR */
 
+#ifdef IPOD_NANO5G
+    lcd_prepare_panic();
+#endif
+
     va_start( ap, fmt );
     vsnprintf( panic_buf, sizeof(panic_buf), fmt, ap );
     va_end( ap );
@@ -124,7 +131,11 @@ void panicf( const char *fmt, ...)
     logf_panic_dump(&y);
 #endif
 
+#ifdef IPOD_NANO5G
+    lcd_update_panic();
+#else
     lcd_update();
+#endif
     DEBUGF("%s", panic_buf);
 
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ

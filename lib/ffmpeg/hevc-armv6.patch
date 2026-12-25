@@ -1,0 +1,1396 @@
+--- a/libavcodec/arm/Makefile
++++ b/libavcodec/arm/Makefile
+@@ -70,6 +70,9 @@
+                                           arm/h264weight_armv6.o        \
+                                           arm/h264idct_armv6.o
+ ARMV6-OBJS-$(CONFIG_H264QPEL)          += arm/h264qpel_armv6.o
++ARMV6-OBJS-$(CONFIG_HEVC_DECODER)      += arm/hevcdsp_init_armv6.o      \
++                                          arm/hevcdsp_armv6.o           \
++                                          arm/hevcdsp_qpel_armv6.o
+ ARMV6-OBJS-$(CONFIG_HPELDSP)           += arm/hpeldsp_init_armv6.o      \
+                                           arm/hpeldsp_armv6.o
+ ARMV6-OBJS-$(CONFIG_IDCTDSP)           += arm/idctdsp_init_armv6.o      \
+--- a/libavcodec/arm/hevcdsp_arm.h
++++ b/libavcodec/arm/hevcdsp_arm.h
+@@ -21,6 +21,7 @@
+ 
+ #include "libavcodec/hevc/dsp.h"
+ 
++void ff_hevc_dsp_init_armv6(HEVCDSPContext *c, const int bit_depth);
+ void ff_hevc_dsp_init_neon(HEVCDSPContext *c, const int bit_depth);
+ 
+ #endif /* AVCODEC_ARM_HEVCDSP_ARM_H */
+--- /dev/null
++++ b/libavcodec/arm/hevcdsp_armv6.S
+@@ -0,0 +1,426 @@
++/*
++ * ARMv6 optimised HEVC DSP functions (8-bit)
++ *
++ * Copyright (c) 2026 Viktor Krapivin
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/arm/asm.S"
++
++@ Stride of the SAO edge source buffer: 2 * MAX_PB_SIZE + AV_INPUT_BUFFER_PADDING_SIZE
++#define SAO_STRIDE 192
++#define MAX_PB_SIZE 64
++
++@ Four pixels of the SAO edge filter.
++@ r1 = src (word aligned), r0 = dst (word aligned), r3 = pair table
++@ r5 = 0, r6 = 0x01010101, r7 = 0x02020202
++.macro  sao_edge_4      cls
++  .if \cls == 0
++        ldr             r9,  [r1]
++        ldr             r8,  [r1, #-4]
++        ldr             r10, [r1, #4]
++        lsl             r11, r9,  #8
++        orr             r11, r11, r8,  lsr #24          @ a = src[x - 1]
++        lsr             r12, r9,  #8
++        orr             r12, r12, r10, lsl #24          @ b = src[x + 1]
++  .elseif \cls == 1
++        ldr             r9,  [r1]
++        ldr             r11, [r1, #-SAO_STRIDE]         @ a = src[x - stride]
++        ldr             r12, [r1, #SAO_STRIDE]          @ b = src[x + stride]
++  .elseif \cls == 2
++        ldr             r9,  [r1]
++        ldr             r8,  [r1, #-SAO_STRIDE-4]
++        ldr             r11, [r1, #-SAO_STRIDE]
++        ldr             r12, [r1, #SAO_STRIDE]
++        ldr             r10, [r1, #SAO_STRIDE+4]
++        lsl             r11, r11, #8
++        orr             r11, r11, r8,  lsr #24          @ a = src[x - 1 - stride]
++        lsr             r12, r12, #8
++        orr             r12, r12, r10, lsl #24          @ b = src[x + 1 + stride]
++  .else
++        ldr             r9,  [r1]
++        ldr             r11, [r1, #-SAO_STRIDE]
++        ldr             r8,  [r1, #-SAO_STRIDE+4]
++        ldr             r12, [r1, #SAO_STRIDE]
++        ldr             r10, [r1, #SAO_STRIDE-4]
++        lsr             r11, r11, #8
++        orr             r11, r11, r8,  lsl #24          @ a = src[x + 1 - stride]
++        lsl             r12, r12, #8
++        orr             r12, r12, r10, lsr #24          @ b = src[x - 1 + stride]
++  .endif
++        usub8           lr,  r9,  r11                   @ GE: c >= a
++        sel             lr,  r6,  r5
++        usub8           r11, r11, r9                    @ GE: a >= c
++        sel             lr,  lr,  r7                    @ CMP(c, a) + 1
++        usub8           r11, r9,  r12
++        sel             r11, r6,  r5
++        usub8           r12, r12, r9
++        sel             r11, r11, r7                    @ CMP(c, b) + 1
++        uadd8           lr,  lr,  r11                   @ 2 + diff0 + diff1
++        orr             lr,  lr,  lr,  lsr #5           @ pair indices in bytes 0 and 2
++        uxtb            r11, lr
++        uxtb            r12, lr,  ror #16
++        ldr             r11, [r3, r11, lsl #2]
++        ldr             r12, [r3, r12, lsl #2]
++        pkhbt           lr,  r11, r12, lsl #16          @ positive offsets
++        pkhtb           r11, r12, r11, asr #16          @ negated negative offsets
++        uqadd8          r9,  r9,  lr
++        uqsub8          r9,  r9,  r11
++        add             r1,  r1,  #4
++        str             r9,  [r0], #4
++.endm
++
++.macro  sao_edge_loop   cls
++10:     ldr             r4,  [sp, #40]                  @ width
++11:     sao_edge_4      \cls
++        subs            r4,  r4,  #4
++        bgt             11b
++        ldr             r4,  [sp, #40]
++        ldr             r8,  [sp, #44]
++        add             r1,  r1,  #SAO_STRIDE
++        add             r0,  r0,  r2
++        sub             r1,  r1,  r4
++        subs            r8,  r8,  #1
++        str             r8,  [sp, #44]
++        bgt             10b
++        pop             {r4-r11, pc}
++.endm
++
++@ void ff_hevc_sao_edge_filter_8_armv6(uint8_t *dst, const uint8_t *src,
++@                                      ptrdiff_t stride_dst, const uint32_t *table,
++@                                      int eo, int width, int height)
++@ table[i0 + 8 * i1]: offsets of the edge indices i0, i1 of two adjacent pixels,
++@ bytes 0-1 positive parts, bytes 2-3 magnitudes of negative parts.
++@ width, dst and stride_dst must be multiples of 4.
++function ff_hevc_sao_edge_filter_8_armv6, export=1
++        push            {r4-r11, lr}
++        ldr             r4,  [sp, #36]                  @ eo
++        ldr             r8,  [sp, #40]                  @ width
++        mov             r5,  #0
++        ldr             r6,  =0x01010101
++        sub             r2,  r2,  r8
++        add             r7,  r6,  r6
++        cmp             r4,  #1
++        beq             1f
++        bgt             2f
++        sao_edge_loop   0
++1:      sao_edge_loop   1
++2:      cmp             r4,  #3
++        beq             3f
++        sao_edge_loop   2
++3:      sao_edge_loop   3
++endfunc
++        .ltorg
++
++@ void ff_hevc_sao_band_filter_8_armv6(uint8_t *dst, const uint8_t *src,
++@                                      ptrdiff_t stride_dst, ptrdiff_t stride_src,
++@                                      const int8_t *table, int width, int height)
++@ table[32]: offset per band. width, pointers and strides must be multiples of 4.
++function ff_hevc_sao_band_filter_8_armv6, export=1
++        push            {r4-r11, lr}
++        ldr             r4,  [sp, #36]                  @ table
++        ldr             r5,  [sp, #40]                  @ width
++        ldr             r6,  [sp, #44]                  @ height
++        ldr             r7,  =0x80808080
++        sub             r2,  r2,  r5
++        sub             r3,  r3,  r5
++1:      mov             lr,  r5
++2:      ldr             r8,  [r1], #4
++        and             r9,  r8,  #0xf8
++        and             r10, r8,  #0xf800
++        and             r11, r8,  #0xf80000
++        ldrb            r9,  [r4, r9,  lsr #3]
++        ldrb            r10, [r4, r10, lsr #11]
++        ldrb            r11, [r4, r11, lsr #19]
++        ldrb            r12, [r4, r8,  lsr #27]
++        eor             r8,  r8,  r7
++        orr             r9,  r9,  r10, lsl #8
++        orr             r9,  r9,  r11, lsl #16
++        orr             r9,  r9,  r12, lsl #24
++        qadd8           r8,  r8,  r9
++        eor             r8,  r8,  r7
++        subs            lr,  lr,  #4
++        str             r8,  [r0], #4
++        bgt             2b
++        add             r0,  r0,  r2
++        add             r1,  r1,  r3
++        subs            r6,  r6,  #1
++        bgt             1b
++        pop             {r4-r11, pc}
++endfunc
++        .ltorg
++
++@ Load the next 4 source pixels into \rd; \base is word aligned, the pixels
++@ start \k bytes into the word, \w0 holds the previous word when \k != 0.
++.macro  ld4             k, rd, w0, w1, base
++  .if \k == 0
++        ldr             \rd, [\base], #4
++  .else
++        ldr             \w1, [\base], #4
++        lsr             \rd, \w0, #(8 * \k)
++        orr             \rd, \rd, \w1, lsl #(32 - 8 * \k)
++        mov             \w0, \w1
++  .endif
++.endm
++
++@ Branch to one of the four alignment variants 0f..3f by (\reg & 3).
++.macro  align_dispatch  reg, tmp
++        and             \tmp, \reg, #3
++        bic             \reg, \reg, #3
++        add             pc,  pc,  \tmp, lsl #2
++        nop
++        b               0f
++        b               1f
++        b               2f
++        b               3f
++.endm
++
++.macro  pel_pixels_loop k
++  .if \k
++        sub             r2,  r2,  #4
++  .endif
++5:      mov             lr,  r4
++  .if \k
++        ldr             r6,  [r1], #4
++  .endif
++6:      ld4             \k, r8, r6, r7, r1
++        uxtb16          r9,  r8                         @ p0 p2
++        uxtb16          r10, r8,  ror #8                @ p1 p3
++        lsl             r10, r10, #6
++        pkhtb           r11, r10, r9,  asr #10          @ p2 << 6, p3 << 6
++        lsl             r9,  r9,  #6
++        pkhbt           r10, r9,  r10, lsl #16          @ p0 << 6, p1 << 6
++        subs            lr,  lr,  #4
++        stm             r0!, {r10, r11}
++        bgt             6b
++        add             r1,  r1,  r2
++        add             r0,  r0,  r5
++        subs            r3,  r3,  #1
++        bgt             5b
++        pop             {r4-r11, pc}
++.endm
++
++@ void ff_hevc_put_pel_pixels_8_armv6(int16_t *dst, const uint8_t *src,
++@                                     ptrdiff_t srcstride, int height,
++@                                     intptr_t mx, intptr_t my, int width)
++function ff_hevc_put_pel_pixels_8_armv6, export=1
++        ldr             ip,  [sp, #8]
++        orr             ip,  ip,  r2
++        orr             ip,  ip,  r0
++        tst             ip,  #3
++        bne             X(ff_hevc_put_pel_pixels_8_c_armv6)
++        push            {r4-r11, lr}
++        ldr             r4,  [sp, #44]                  @ width
++        mov             r5,  #2 * MAX_PB_SIZE
++        sub             r2,  r2,  r4
++        sub             r5,  r5,  r4,  lsl #1
++        align_dispatch  r1,  ip
++0:      pel_pixels_loop 0
++1:      pel_pixels_loop 1
++2:      pel_pixels_loop 2
++3:      pel_pixels_loop 3
++endfunc
++        .ltorg
++
++.macro  pel_bi_loop     k
++  .if \k
++        sub             r3,  r3,  #4
++  .endif
++5:      ldr             lr,  [sp, #56]                  @ width
++  .if \k
++        ldr             r6,  [r2], #4
++  .endif
++6:      ld4             \k, r8, r6, r7, r2
++        ldm             r4!, {r10, r11}                 @ src2[0..3]
++        uxtb16          r9,  r8,  ror #8                @ p1 p3
++        uxtb16          r8,  r8                         @ p0 p2
++        pkhbt           r7,  r10, r11, lsl #16          @ s0 s2
++        pkhtb           r11, r11, r10, asr #16          @ s1 s3
++        add             r8,  r12, r8,  lsl #6
++        add             r9,  r12, r9,  lsl #6
++        qadd16          r8,  r8,  r7
++        qadd16          r9,  r9,  r11
++        sxth            r10, r8
++        sxth            r11, r9
++        usat            r10, #8,  r10, asr #7
++        usat            r11, #8,  r11, asr #7
++        usat            r8,  #8,  r8,  asr #23
++        usat            r9,  #8,  r9,  asr #23
++        orr             r10, r10, r11, lsl #8
++        orr             r10, r10, r8,  lsl #16
++        orr             r10, r10, r9,  lsl #24
++        subs            lr,  lr,  #4
++        str             r10, [r0], #4
++        bgt             6b
++        ldr             lr,  [sp]                       @ src2 row increment
++        add             r2,  r2,  r3
++        add             r0,  r0,  r1
++        add             r4,  r4,  lr
++        subs            r5,  r5,  #1
++        bgt             5b
++        add             sp,  sp,  #4
++        pop             {r4-r11, pc}
++.endm
++
++@ void ff_hevc_put_pel_bi_pixels_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++@                                        const uint8_t *src, ptrdiff_t srcstride,
++@                                        const int16_t *src2, int height,
++@                                        intptr_t mx, intptr_t my, int width)
++function ff_hevc_put_pel_bi_pixels_8_armv6, export=1
++        ldr             ip,  [sp, #16]
++        orr             ip,  ip,  r0
++        orr             ip,  ip,  r1
++        orr             ip,  ip,  r3
++        tst             ip,  #3
++        ldreq           ip,  [sp]                       @ src2
++        tsteq           ip,  #3
++        bne             X(ff_hevc_put_pel_bi_pixels_8_c_armv6)
++        push            {r4-r11, lr}
++        ldr             r4,  [sp, #36]                  @ src2
++        ldr             r5,  [sp, #40]                  @ height
++        ldr             r6,  [sp, #52]                  @ width
++        mov             r7,  #2 * MAX_PB_SIZE
++        ldr             r12, =0x00400040
++        sub             r7,  r7,  r6,  lsl #1
++        sub             r1,  r1,  r6
++        sub             r3,  r3,  r6
++        sub             sp,  sp,  #4
++        str             r7,  [sp]
++        align_dispatch  r2,  r7
++0:      pel_bi_loop     0
++1:      pel_bi_loop     1
++2:      pel_bi_loop     2
++3:      pel_bi_loop     3
++endfunc
++        .ltorg
++
++.macro  uni_w_pixel     rd,  rs,  rot
++  .if \rot == 24
++        lsr             \rd, \rs, #24
++  .elseif \rot
++        uxtb            \rd, \rs, ror #\rot
++  .else
++        uxtb            \rd, \rs
++  .endif
++        mla             \rd, \rd, r5,  r6
++        usat            \rd, #8,  \rd, asr #13
++.endm
++
++.macro  pel_uni_w_loop  k
++  .if \k
++        sub             r3,  r3,  #4
++  .endif
++5:      ldr             lr,  [sp, #60]                  @ width
++  .if \k
++        ldr             r7,  [r2], #4
++  .endif
++6:      ld4             \k, r9, r7, r8, r2
++        uni_w_pixel     r10, r9,  0
++        uni_w_pixel     r11, r9,  8
++        uni_w_pixel     r12, r9,  16
++        uni_w_pixel     r9,  r9,  24
++        orr             r10, r10, r11, lsl #8
++        orr             r10, r10, r12, lsl #16
++        orr             r10, r10, r9,  lsl #24
++        subs            lr,  lr,  #4
++        str             r10, [r0], #4
++        bgt             6b
++        add             r2,  r2,  r3
++        add             r0,  r0,  r1
++        subs            r4,  r4,  #1
++        bgt             5b
++        pop             {r4-r11, pc}
++.endm
++
++@ void ff_hevc_put_pel_uni_w_pixels_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++@                                           const uint8_t *src, ptrdiff_t srcstride,
++@                                           int height, int denom, int wx, int ox,
++@                                           intptr_t mx, intptr_t my, int width)
++@ ((src << 6) * wx + (1 << (shift - 1)) >> shift) + ox, shift = denom + 6, is
++@ evaluated as (src * (wx << (13 - denom)) + (1 << 12) + (ox << 13)) >> 13.
++function ff_hevc_put_pel_uni_w_pixels_8_armv6, export=1
++        ldr             ip,  [sp, #24]
++        orr             ip,  ip,  r0
++        orr             ip,  ip,  r1
++        orr             ip,  ip,  r3
++        tst             ip,  #3
++        bne             X(ff_hevc_put_pel_uni_w_pixels_8_c_armv6)
++        ldr             ip,  [sp, #4]                   @ denom
++        cmp             ip,  #8
++        bhs             X(ff_hevc_put_pel_uni_w_pixels_8_c_armv6)
++        push            {r4-r11, lr}
++        ldr             r4,  [sp, #36]                  @ height
++        ldr             r5,  [sp, #44]                  @ wx
++        ldr             r6,  [sp, #48]                  @ ox
++        ldr             r8,  [sp, #60]                  @ width
++        rsb             ip,  ip,  #13
++        lsl             r5,  r5,  ip
++        lsl             r6,  r6,  #13
++        add             r6,  r6,  #1 << 12
++        sub             r1,  r1,  r8
++        sub             r3,  r3,  r8
++        align_dispatch  r2,  r7
++0:      pel_uni_w_loop  0
++1:      pel_uni_w_loop  1
++2:      pel_uni_w_loop  2
++3:      pel_uni_w_loop  3
++endfunc
++        .ltorg
++
++.macro  pel_uni_loop    k
++  .if \k
++        sub             r3,  r3,  #4
++  .endif
++5:      mov             lr,  r5
++  .if \k
++        ldr             r6,  [r2], #4
++  .endif
++6:      ld4             \k, r8, r6, r7, r2
++        subs            lr,  lr,  #4
++        str             r8,  [r0], #4
++        bgt             6b
++        add             r2,  r2,  r3
++        add             r0,  r0,  r1
++        subs            r4,  r4,  #1
++        bgt             5b
++        pop             {r4-r8, pc}
++.endm
++
++@ void ff_hevc_put_pel_uni_pixels_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++@                                         const uint8_t *src, ptrdiff_t srcstride,
++@                                         int height, intptr_t mx, intptr_t my,
++@                                         int width)
++function ff_hevc_put_pel_uni_pixels_8_armv6, export=1
++        ldr             ip,  [sp, #12]
++        orr             ip,  ip,  r0
++        orr             ip,  ip,  r1
++        orr             ip,  ip,  r3
++        tst             ip,  #3
++        bne             X(ff_hevc_put_pel_uni_pixels_8_c_armv6)
++        push            {r4-r8, lr}
++        ldr             r4,  [sp, #24]                  @ height
++        ldr             r5,  [sp, #36]                  @ width
++        sub             r1,  r1,  r5
++        sub             r3,  r3,  r5
++        align_dispatch  r2,  r7
++0:      pel_uni_loop    0
++1:      pel_uni_loop    1
++2:      pel_uni_loop    2
++3:      pel_uni_loop    3
++endfunc
++        .ltorg
+--- a/libavcodec/arm/hevcdsp_init_arm.c
++++ b/libavcodec/arm/hevcdsp_init_arm.c
+@@ -29,6 +29,8 @@
+ {
+     int cpu_flags = av_get_cpu_flags();
+ 
++    if (have_armv6(cpu_flags))
++        ff_hevc_dsp_init_armv6(c, bit_depth);
+     if (have_neon(cpu_flags))
+         ff_hevc_dsp_init_neon(c, bit_depth);
+ }
+--- /dev/null
++++ b/libavcodec/arm/hevcdsp_init_armv6.c
+@@ -0,0 +1,622 @@
++/*
++ * ARMv6 optimised HEVC DSP functions (8-bit)
++ *
++ * Copyright (c) 2026 Viktor Krapivin
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#include "libavutil/attributes.h"
++#include "libavutil/common.h"
++#include "libavcodec/hevc/dsp.h"
++#include "hevcdsp_arm.h"
++
++#define SAO_STRIDE (2 * MAX_PB_SIZE + AV_INPUT_BUFFER_PADDING_SIZE)
++
++void ff_hevc_sao_edge_filter_8_armv6(uint8_t *dst, const uint8_t *src,
++                                     ptrdiff_t stride_dst, const uint32_t *table,
++                                     int eo, int width, int height);
++void ff_hevc_sao_band_filter_8_armv6(uint8_t *dst, const uint8_t *src,
++                                     ptrdiff_t stride_dst, ptrdiff_t stride_src,
++                                     const int8_t *table, int width, int height);
++
++void ff_hevc_put_pel_pixels_8_armv6(int16_t *dst, const uint8_t *src,
++                                    ptrdiff_t srcstride, int height,
++                                    intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_pel_bi_pixels_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                       const uint8_t *src, ptrdiff_t srcstride,
++                                       const int16_t *src2, int height,
++                                       intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_pel_uni_w_pixels_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                          const uint8_t *src, ptrdiff_t srcstride,
++                                          int height, int denom, int wx, int ox,
++                                          intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_pel_uni_pixels_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                        const uint8_t *src, ptrdiff_t srcstride,
++                                        int height, intptr_t mx, intptr_t my,
++                                        int width);
++
++/* Called by the assembly for widths, pointers or strides it does not handle. */
++void ff_hevc_put_pel_pixels_8_c_armv6(int16_t *dst, const uint8_t *src,
++                                      ptrdiff_t srcstride, int height,
++                                      intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_pel_bi_pixels_8_c_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                         const uint8_t *src, ptrdiff_t srcstride,
++                                         const int16_t *src2, int height,
++                                         intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_pel_uni_w_pixels_8_c_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                            const uint8_t *src, ptrdiff_t srcstride,
++                                            int height, int denom, int wx, int ox,
++                                            intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_pel_uni_pixels_8_c_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                          const uint8_t *src, ptrdiff_t srcstride,
++                                          int height, intptr_t mx, intptr_t my,
++                                          int width);
++
++void ff_hevc_put_pel_uni_pixels_8_c_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                          const uint8_t *src, ptrdiff_t srcstride,
++                                          int height, intptr_t mx, intptr_t my,
++                                          int width)
++{
++    for (int y = 0; y < height; y++) {
++        memcpy(dst, src, width);
++        src += srcstride;
++        dst += dststride;
++    }
++}
++
++void ff_hevc_put_pel_pixels_8_c_armv6(int16_t *dst, const uint8_t *src,
++                                      ptrdiff_t srcstride, int height,
++                                      intptr_t mx, intptr_t my, int width)
++{
++    for (int y = 0; y < height; y++) {
++        for (int x = 0; x < width; x++)
++            dst[x] = src[x] << 6;
++        src += srcstride;
++        dst += MAX_PB_SIZE;
++    }
++}
++
++void ff_hevc_put_pel_bi_pixels_8_c_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                         const uint8_t *src, ptrdiff_t srcstride,
++                                         const int16_t *src2, int height,
++                                         intptr_t mx, intptr_t my, int width)
++{
++    for (int y = 0; y < height; y++) {
++        for (int x = 0; x < width; x++)
++            dst[x] = av_clip_uint8(((src[x] << 6) + src2[x] + 64) >> 7);
++        src  += srcstride;
++        dst  += dststride;
++        src2 += MAX_PB_SIZE;
++    }
++}
++
++void ff_hevc_put_pel_uni_w_pixels_8_c_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                            const uint8_t *src, ptrdiff_t srcstride,
++                                            int height, int denom, int wx, int ox,
++                                            intptr_t mx, intptr_t my, int width)
++{
++    const int shift  = denom + 6;
++    const int offset = 1 << (shift - 1);
++
++    for (int y = 0; y < height; y++) {
++        for (int x = 0; x < width; x++)
++            dst[x] = av_clip_uint8((((src[x] << 6) * wx + offset) >> shift) + ox);
++        src += srcstride;
++        dst += dststride;
++    }
++}
++
++void ff_hevc_put_qpel_v_8_armv6(int16_t *dst, const uint8_t *src,
++                                ptrdiff_t srcstride, int height,
++                                intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_qpel_uni_v_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                    const uint8_t *src, ptrdiff_t srcstride,
++                                    int height, intptr_t mx, intptr_t my,
++                                    int width);
++void ff_hevc_put_qpel_bi_v_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                   const uint8_t *src, ptrdiff_t srcstride,
++                                   const int16_t *src2, int height,
++                                   intptr_t mx, intptr_t my, int width);
++void ff_hevc_put_qpel_uni_w_v_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                      const uint8_t *src, ptrdiff_t srcstride,
++                                      int height, int denom, int wx, int ox,
++                                      intptr_t mx, intptr_t my, int width);
++
++/* Interpolation in C for the cases without assembly: the filter taps are
++ * held in locals, so the compiler does not reload them after every store
++ * (int8_t tables alias every byte store). */
++enum { MC_PUT, MC_UNI, MC_BI, MC_UNI_W, MC_BI_W };
++
++static av_always_inline int mc_filter(const uint8_t *s, ptrdiff_t st, const int *c, int taps)
++{
++    if (taps == 8)
++        return c[0] * s[-3 * st] + c[1] * s[-2 * st] + c[2] * s[-st] + c[3] * s[0] +
++               c[4] * s[st] + c[5] * s[2 * st] + c[6] * s[3 * st] + c[7] * s[4 * st];
++    return c[0] * s[-st] + c[1] * s[0] + c[2] * s[st] + c[3] * s[2 * st];
++}
++
++static av_always_inline int mc_filter16(const int16_t *s, const int *c, int taps)
++{
++    if (taps == 8)
++        return c[0] * s[-3 * MAX_PB_SIZE] + c[1] * s[-2 * MAX_PB_SIZE] + c[2] * s[-MAX_PB_SIZE] +
++               c[3] * s[0] + c[4] * s[MAX_PB_SIZE] + c[5] * s[2 * MAX_PB_SIZE] +
++               c[6] * s[3 * MAX_PB_SIZE] + c[7] * s[4 * MAX_PB_SIZE];
++    return c[0] * s[-MAX_PB_SIZE] + c[1] * s[0] + c[2] * s[MAX_PB_SIZE] + c[3] * s[2 * MAX_PB_SIZE];
++}
++
++static av_always_inline void mc_8(uint8_t *dst, ptrdiff_t dststride,
++                                  const uint8_t *src, ptrdiff_t srcstride,
++                                  const int16_t *src2, int height,
++                                  int denom, int wx, int ox, int wx0, int ox0,
++                                  intptr_t mx, intptr_t my, int width,
++                                  int taps, int h, int v, int kind)
++{
++    int16_t tmp_array[(MAX_PB_SIZE + 7) * MAX_PB_SIZE];
++    const int8_t *hf = taps == 8 ? ff_hevc_qpel_filters[mx] : ff_hevc_epel_filters[mx];
++    const int8_t *vf = taps == 8 ? ff_hevc_qpel_filters[my] : ff_hevc_epel_filters[my];
++    const int shift  = denom + 6 + (kind == MC_BI_W);
++    const int offset = 1 << (shift - 1);
++    const int16_t *tmp = NULL;
++    int16_t *dst16 = (int16_t *)dst;
++    int hc[8], vc[8];
++
++    for (int i = 0; i < taps; i++) {
++        hc[i] = hf[i];
++        vc[i] = vf[i];
++    }
++    if (h && v) {
++        int16_t *t = tmp_array;
++        const int before = taps / 2 - 1;
++        src -= before * srcstride;
++        for (int y = 0; y < height + taps - 1; y++) {
++            for (int x = 0; x < width; x++)
++                t[x] = mc_filter(src + x, 1, hc, taps);
++            src += srcstride;
++            t   += MAX_PB_SIZE;
++        }
++        tmp = tmp_array + before * MAX_PB_SIZE;
++    }
++    for (int y = 0; y < height; y++) {
++        for (int x = 0; x < width; x++) {
++            int val = h && v ? mc_filter16(tmp + x, vc, taps) >> 6 :
++                      h      ? mc_filter(src + x, 1, hc, taps) :
++                      v      ? mc_filter(src + x, srcstride, vc, taps) :
++                               src[x] << 6;
++            if (kind == MC_PUT)
++                dst16[x] = val;
++            else if (kind == MC_UNI)
++                dst[x] = av_clip_uint8((val + 32) >> 6);
++            else if (kind == MC_BI)
++                dst[x] = av_clip_uint8((val + src2[x] + 64) >> 7);
++            else if (kind == MC_UNI_W)
++                dst[x] = av_clip_uint8(((val * wx + offset) >> shift) + ox);
++            else
++                dst[x] = av_clip_uint8((val * wx + src2[x] * wx0 +
++                                        (ox0 + ox + 1) * (1 << (shift - 1))) >> shift);
++        }
++        if (h && v)
++            tmp += MAX_PB_SIZE;
++        else
++            src += srcstride;
++        if (kind == MC_PUT)
++            dst16 += MAX_PB_SIZE;
++        else
++            dst += dststride;
++        if (kind == MC_BI || kind == MC_BI_W)
++            src2 += MAX_PB_SIZE;
++    }
++}
++
++#define MC_FUNCS(pfx, name, taps, h, v)                                              \
++void pfx ## name ## _8 ## _c_armv6(int16_t *dst, const uint8_t *src,           \
++                                          ptrdiff_t srcstride, int height,           \
++                                          intptr_t mx, intptr_t my, int width);      \
++void pfx ## name ## _8 ## _c_armv6(int16_t *dst, const uint8_t *src,           \
++                                          ptrdiff_t srcstride, int height,           \
++                                          intptr_t mx, intptr_t my, int width)       \
++{                                                                                    \
++    mc_8((uint8_t *)dst, 0, src, srcstride, NULL, height, 0, 0, 0, 0, 0, mx, my, width,     \
++         taps, h, v, MC_PUT);                                                        \
++}                                                                                    \
++void pfx ## uni_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride,  \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    int height, intptr_t mx, intptr_t my, int width); \
++void pfx ## uni_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride,  \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    int height, intptr_t mx, intptr_t my, int width) \
++{                                                                                    \
++    mc_8(dst, dststride, src, srcstride, NULL, height, 0, 0, 0, 0, 0, mx, my, width,        \
++         taps, h, v, MC_UNI);                                                        \
++}                                                                                    \
++void pfx ## bi_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride,   \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    const int16_t *src2, int height,                 \
++                                    intptr_t mx, intptr_t my, int width);            \
++void pfx ## bi_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride,   \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    const int16_t *src2, int height,                 \
++                                    intptr_t mx, intptr_t my, int width)             \
++{                                                                                    \
++    mc_8(dst, dststride, src, srcstride, src2, height, 0, 0, 0, 0, 0, mx, my, width,        \
++         taps, h, v, MC_BI);                                                         \
++}                                                                                    \
++void pfx ## uni_w_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride, \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    int height, int denom, int wx, int ox,           \
++                                    intptr_t mx, intptr_t my, int width);            \
++void pfx ## uni_w_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride, \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    int height, int denom, int wx, int ox,           \
++                                    intptr_t mx, intptr_t my, int width)             \
++{                                                                                    \
++    mc_8(dst, dststride, src, srcstride, NULL, height, denom, wx, ox, 0, 0, mx, my, width,  \
++         taps, h, v, MC_UNI_W);                                                      \
++}                                                                                    \
++void pfx ## bi_w_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride,       \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    const int16_t *src2, int height, int denom,      \
++                                    int wx0, int wx1, int ox0, int ox1,              \
++                                    intptr_t mx, intptr_t my, int width);            \
++void pfx ## bi_w_ ## name ## _8 ## _c_armv6(uint8_t *dst, ptrdiff_t dststride,       \
++                                    const uint8_t *src, ptrdiff_t srcstride,         \
++                                    const int16_t *src2, int height, int denom,      \
++                                    int wx0, int wx1, int ox0, int ox1,              \
++                                    intptr_t mx, intptr_t my, int width)             \
++{                                                                                    \
++    mc_8(dst, dststride, src, srcstride, src2, height, denom, wx1, ox1, wx0, ox0,     \
++         mx, my, width, taps, h, v, MC_BI_W);                                        \
++}
++
++MC_FUNCS(ff_hevc_put_qpel_, v,  8, 0, 1)
++MC_FUNCS(ff_hevc_put_qpel_, h,  8, 1, 0)
++MC_FUNCS(ff_hevc_put_qpel_, hv, 8, 1, 1)
++MC_FUNCS(ff_hevc_put_epel_, v,  4, 0, 1)
++MC_FUNCS(ff_hevc_put_epel_, h,  4, 1, 0)
++MC_FUNCS(ff_hevc_put_epel_, hv, 4, 1, 1)
++
++static void put_pel_bi_w_pixels_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++                                        const uint8_t *src, ptrdiff_t srcstride,
++                                        const int16_t *src2, int height, int denom,
++                                        int wx0, int wx1, int ox0, int ox1,
++                                        intptr_t mx, intptr_t my, int width)
++{
++    mc_8(dst, dststride, src, srcstride, src2, height, denom, wx1, ox1, wx0, ox0,
++         0, 0, width, 8, 0, 0, MC_BI_W);
++}
++
++/* Inverse transforms with every multiplier a compile-time constant (the C
++ * template reloads its int8_t matrix after each int16_t store). Terms are
++ * skipped at the same column limits as in the template. */
++static const uint8_t tr_cos[32] = {
++    64, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67,
++    64, 61, 57, 54, 50, 46, 43, 38, 36, 31, 25, 22, 18, 13,  9,  4,
++};
++
++/* entry [k][i] of the 32x32 transform matrix */
++static av_always_inline int tr_coef(int k, int i)
++{
++    const int n = k * (2 * i + 1) & 127;
++    return n < 32 ? tr_cos[n] : n <= 64 ? -tr_cos[64 - n] :
++           n < 96 ? -tr_cos[n - 64] : tr_cos[128 - n];
++}
++
++/* N-point transform of s[0], s[st], ...; odd terms j >= end are skipped. */
++static av_always_inline void tr_4(int *out, const int *s, int st, int end)
++{
++    const int e0 = 64 * s[0] + 64 * s[2 * st], e1 = 64 * s[0] - 64 * s[2 * st];
++    const int o0 = 83 * s[st] + 36 * s[3 * st], o1 = 36 * s[st] - 83 * s[3 * st];
++
++    out[0] = e0 + o0;
++    out[1] = e1 + o1;
++    out[2] = e1 - o1;
++    out[3] = e0 - o0;
++}
++
++#define TR_N(N, HALF, inner_end)                                                \
++static av_always_inline void tr_ ## N(int *out, const int *s, int st, int end)  \
++{                                                                               \
++    int e[N / 2], o[N / 2];                                                     \
++                                                                                \
++    _Pragma("GCC unroll 16")                                                    \
++    for (int i = 0; i < N / 2; i++)                                             \
++        o[i] = 0;                                                               \
++    _Pragma("GCC unroll 16")                                                    \
++    for (int j = 1; j < N; j += 2) {                                            \
++        if (j >= end)                                                           \
++            break;                                                              \
++        _Pragma("GCC unroll 16")                                                \
++        for (int i = 0; i < N / 2; i++)                                         \
++            o[i] += tr_coef(32 / N * j, i) * s[j * st];                         \
++    }                                                                           \
++    tr_ ## HALF(e, s, 2 * st, inner_end);                                       \
++    _Pragma("GCC unroll 16")                                                    \
++    for (int i = 0; i < N / 2; i++) {                                           \
++        out[i]         = e[i] + o[i];                                           \
++        out[N - 1 - i] = e[i] - o[i];                                           \
++    }                                                                           \
++}
++
++TR_N(8,  4,  4)
++TR_N(16, 8,  8)
++TR_N(32, 16, end / 2)
++
++#define IDCT_ARMV6(H)                                                           \
++static void idct_ ## H ## x ## H ## _8_armv6(int16_t *coeffs, int col_limit)    \
++{                                                                               \
++    int limit  = FFMIN(col_limit, H);                                           \
++    int limit2 = FFMIN(col_limit + 4, H);                                       \
++    int s[H], d[H];                                                             \
++                                                                                \
++    for (int i = 0; i < H; i++) {                                               \
++        _Pragma("GCC unroll 32")                                                \
++        for (int r = 0; r < H; r++)                                             \
++            s[r] = coeffs[r * H + i];                                           \
++        tr_ ## H(d, s, 1, limit2);                                              \
++        _Pragma("GCC unroll 32")                                                \
++        for (int r = 0; r < H; r++)                                             \
++            coeffs[r * H + i] = av_clip_int16((d[r] + 64) >> 7);                \
++        if (limit2 < H && i % 4 == 0 && i)                                      \
++            limit2 -= 4;                                                        \
++    }                                                                           \
++    for (int i = 0; i < H; i++) {                                               \
++        int16_t *row = coeffs + i * H;                                          \
++        _Pragma("GCC unroll 32")                                                \
++        for (int r = 0; r < H; r++)                                             \
++            s[r] = row[r];                                                      \
++        tr_ ## H(d, s, 1, limit);                                               \
++        _Pragma("GCC unroll 32")                                                \
++        for (int r = 0; r < H; r++)                                             \
++            row[r] = av_clip_int16((d[r] + 2048) >> 12);                        \
++    }                                                                           \
++}
++
++IDCT_ARMV6(8)
++IDCT_ARMV6(16)
++IDCT_ARMV6(32)
++
++static void sao_edge_filter_8_armv6(uint8_t *dst, const uint8_t *src,
++                                    ptrdiff_t stride_dst,
++                                    const int16_t *sao_offset_val,
++                                    int eo, int width, int height)
++{
++    static const uint8_t edge_idx[] = { 1, 2, 0, 3, 4 };
++    uint32_t table[37], pix[5];
++    int i, j;
++
++    if ((width | stride_dst | (uintptr_t)dst) & 3) {
++        static const int8_t pos[4][2][2] = {
++            { { -1,  0 }, {  1, 0 } },
++            { {  0, -1 }, {  0, 1 } },
++            { { -1, -1 }, {  1, 1 } },
++            { {  1, -1 }, { -1, 1 } },
++        };
++        int a_stride = pos[eo][0][0] + pos[eo][0][1] * SAO_STRIDE;
++        int b_stride = pos[eo][1][0] + pos[eo][1][1] * SAO_STRIDE;
++        for (j = 0; j < height; j++) {
++            for (i = 0; i < width; i++) {
++                int diff0 = FFDIFFSIGN(src[i], src[i + a_stride]);
++                int diff1 = FFDIFFSIGN(src[i], src[i + b_stride]);
++                dst[i] = av_clip_uint8(src[i] + sao_offset_val[edge_idx[2 + diff0 + diff1]]);
++            }
++            src += SAO_STRIDE;
++            dst += stride_dst;
++        }
++        return;
++    }
++
++    for (i = 0; i < 5; i++) {
++        int v = av_clip(sao_offset_val[edge_idx[i]], -255, 255);
++        pix[i] = v >= 0 ? v : -v << 16;
++    }
++    for (j = 0; j < 5; j++)
++        for (i = 0; i < 5; i++)
++            table[i + 8 * j] = pix[i] | pix[j] << 8;
++    ff_hevc_sao_edge_filter_8_armv6(dst, src, stride_dst, table, eo, width, height);
++}
++
++static void sao_band_filter_8_armv6(uint8_t *dst, const uint8_t *src,
++                                    ptrdiff_t stride_dst, ptrdiff_t stride_src,
++                                    const int16_t *sao_offset_val, int sao_left_class,
++                                    int width, int height)
++{
++    int8_t table[32] = { 0 };
++    int k, x, y, fallback = 0;
++
++    for (k = 0; k < 4; k++) {
++        int v = sao_offset_val[k + 1];
++        fallback |= v != (int8_t)v;
++        table[(k + sao_left_class) & 31] = v;
++    }
++    if (!(fallback | ((width | stride_dst | stride_src |
++                       (uintptr_t)dst | (uintptr_t)src) & 3))) {
++        ff_hevc_sao_band_filter_8_armv6(dst, src, stride_dst, stride_src,
++                                        table, width, height);
++        return;
++    }
++    for (y = 0; y < height; y++) {
++        for (x = 0; x < width; x++) {
++            int k = ((src[x] >> 3) - sao_left_class) & 31;
++            dst[x] = av_clip_uint8(src[x] + (k < 4 ? sao_offset_val[k + 1] : 0));
++        }
++        dst += stride_dst;
++        src += stride_src;
++    }
++}
++
++/* Luma deblocking, the C template specialised for a constant pixel step so
++ * that every tap is an immediate-offset access. */
++#define P3 pix[-4 * xstride]
++#define P2 pix[-3 * xstride]
++#define P1 pix[-2 * xstride]
++#define P0 pix[-1 * xstride]
++#define Q0 pix[0 * xstride]
++#define Q1 pix[1 * xstride]
++#define Q2 pix[2 * xstride]
++#define Q3 pix[3 * xstride]
++
++static av_always_inline void loop_filter_luma_8(uint8_t *pix, ptrdiff_t xstride,
++                                                ptrdiff_t ystride, int beta,
++                                                const int32_t *_tc,
++                                                const uint8_t *_no_p,
++                                                const uint8_t *_no_q)
++{
++    for (int j = 0; j < 2; j++, pix += 4 * ystride) {
++        const uint8_t *pix3 = pix + 3 * ystride;
++        const int dp0 = FFABS(P2 - 2 * P1 + P0);
++        const int dq0 = FFABS(Q2 - 2 * Q1 + Q0);
++        const int dp3 = FFABS(pix3[-3 * xstride] - 2 * pix3[-2 * xstride] + pix3[-xstride]);
++        const int dq3 = FFABS(pix3[2 * xstride] - 2 * pix3[xstride] + pix3[0]);
++        const int d0  = dp0 + dq0;
++        const int d3  = dp3 + dq3;
++        const int tc  = _tc[j];
++        const int no_p = _no_p[j];
++        const int no_q = _no_q[j];
++        uint8_t *p;
++
++        if (d0 + d3 >= beta)
++            continue;
++
++        if (2 * d0 < beta >> 2 && 2 * d3 < beta >> 2 &&
++            FFABS(P3 - P0) + FFABS(Q3 - Q0) < beta >> 3 &&
++            FFABS(pix3[-4 * xstride] - pix3[-xstride]) +
++            FFABS(pix3[3 * xstride] - pix3[0]) < beta >> 3 &&
++            FFABS(P0 - Q0) < (tc * 5 + 1) >> 1 &&
++            FFABS(pix3[-xstride] - pix3[0]) < (tc * 5 + 1) >> 1) {
++            const int tc2 = 2 * tc;
++            p = pix;
++            for (int d = 0; d < 4; d++, pix += ystride) {
++                const int p3 = P3, p2 = P2, p1 = P1, p0 = P0;
++                const int q0 = Q0, q1 = Q1, q2 = Q2, q3 = Q3;
++                if (!no_p) {
++                    P0 = p0 + av_clip(((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) - p0, -tc2, tc2);
++                    P1 = p1 + av_clip(((p2 + p1 + p0 + q0 + 2) >> 2) - p1, -tc2, tc2);
++                    P2 = p2 + av_clip(((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) - p2, -tc2, tc2);
++                }
++                if (!no_q) {
++                    Q0 = q0 + av_clip(((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) - q0, -tc2, tc2);
++                    Q1 = q1 + av_clip(((p0 + q0 + q1 + q2 + 2) >> 2) - q1, -tc2, tc2);
++                    Q2 = q2 + av_clip(((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) - q2, -tc2, tc2);
++                }
++            }
++            pix = p;
++        } else {
++            const int side = (beta + (beta >> 1)) >> 3;
++            const int nd_p = !no_p && dp0 + dp3 < side;
++            const int nd_q = !no_q && dq0 + dq3 < side;
++            const int tc_2 = tc >> 1;
++            p = pix;
++            for (int d = 0; d < 4; d++, pix += ystride) {
++                const int p2 = P2, p1 = P1, p0 = P0;
++                const int q0 = Q0, q1 = Q1, q2 = Q2;
++                int delta0 = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4;
++                if (FFABS(delta0) < 10 * tc) {
++                    delta0 = av_clip(delta0, -tc, tc);
++                    if (!no_p)
++                        P0 = av_clip_uint8(p0 + delta0);
++                    if (!no_q)
++                        Q0 = av_clip_uint8(q0 - delta0);
++                    if (nd_p)
++                        P1 = av_clip_uint8(p1 + av_clip((((p2 + p0 + 1) >> 1) - p1 + delta0) >> 1, -tc_2, tc_2));
++                    if (nd_q)
++                        Q1 = av_clip_uint8(q1 + av_clip((((q2 + q0 + 1) >> 1) - q1 - delta0) >> 1, -tc_2, tc_2));
++                }
++            }
++            pix = p;
++        }
++    }
++}
++
++static void h_loop_filter_luma_8_armv6(uint8_t *pix, ptrdiff_t stride, int beta,
++                                       const int32_t *tc, const uint8_t *no_p,
++                                       const uint8_t *no_q)
++{
++    loop_filter_luma_8(pix, stride, 1, beta, tc, no_p, no_q);
++}
++
++static void v_loop_filter_luma_8_armv6(uint8_t *pix, ptrdiff_t stride, int beta,
++                                       const int32_t *tc, const uint8_t *no_p,
++                                       const uint8_t *no_q)
++{
++    loop_filter_luma_8(pix, 1, stride, beta, tc, no_p, no_q);
++}
++
++av_cold void ff_hevc_dsp_init_armv6(HEVCDSPContext *c, const int bit_depth)
++{
++    int i;
++
++    if (bit_depth != 8)
++        return;
++
++    for (i = 0; i < 5; i++) {
++        c->sao_band_filter[i] = sao_band_filter_8_armv6;
++        c->sao_edge_filter[i] = sao_edge_filter_8_armv6;
++    }
++    c->idct[1] = idct_8x8_8_armv6;
++    c->idct[2] = idct_16x16_8_armv6;
++    c->idct[3] = idct_32x32_8_armv6;
++
++    c->hevc_h_loop_filter_luma = h_loop_filter_luma_8_armv6;
++    c->hevc_v_loop_filter_luma = v_loop_filter_luma_8_armv6;
++
++    for (i = 0; i < 10; i++) {
++        c->put_hevc_qpel[i][0][0]       = ff_hevc_put_pel_pixels_8_armv6;
++        c->put_hevc_epel[i][0][0]       = ff_hevc_put_pel_pixels_8_armv6;
++        c->put_hevc_qpel_uni[i][0][0]   = ff_hevc_put_pel_uni_pixels_8_armv6;
++        c->put_hevc_epel_uni[i][0][0]   = ff_hevc_put_pel_uni_pixels_8_armv6;
++        c->put_hevc_qpel[i][1][0]       = ff_hevc_put_qpel_v_8_armv6;
++        c->put_hevc_qpel_uni[i][1][0]   = ff_hevc_put_qpel_uni_v_8_armv6;
++        c->put_hevc_qpel_bi[i][1][0]    = ff_hevc_put_qpel_bi_v_8_armv6;
++        c->put_hevc_qpel_uni_w[i][1][0] = ff_hevc_put_qpel_uni_w_v_8_armv6;
++        c->put_hevc_qpel[i][0][1]       = ff_hevc_put_qpel_h_8_c_armv6;
++        c->put_hevc_qpel_uni[i][0][1]   = ff_hevc_put_qpel_uni_h_8_c_armv6;
++        c->put_hevc_qpel_bi[i][0][1]    = ff_hevc_put_qpel_bi_h_8_c_armv6;
++        c->put_hevc_qpel_uni_w[i][0][1] = ff_hevc_put_qpel_uni_w_h_8_c_armv6;
++        c->put_hevc_qpel[i][1][1]       = ff_hevc_put_qpel_hv_8_c_armv6;
++        c->put_hevc_qpel_uni[i][1][1]   = ff_hevc_put_qpel_uni_hv_8_c_armv6;
++        c->put_hevc_qpel_bi[i][1][1]    = ff_hevc_put_qpel_bi_hv_8_c_armv6;
++        c->put_hevc_qpel_uni_w[i][1][1] = ff_hevc_put_qpel_uni_w_hv_8_c_armv6;
++        c->put_hevc_epel[i][1][0]       = ff_hevc_put_epel_v_8_c_armv6;
++        c->put_hevc_epel_uni[i][1][0]   = ff_hevc_put_epel_uni_v_8_c_armv6;
++        c->put_hevc_epel_bi[i][1][0]    = ff_hevc_put_epel_bi_v_8_c_armv6;
++        c->put_hevc_epel_uni_w[i][1][0] = ff_hevc_put_epel_uni_w_v_8_c_armv6;
++        c->put_hevc_epel[i][0][1]       = ff_hevc_put_epel_h_8_c_armv6;
++        c->put_hevc_epel_uni[i][0][1]   = ff_hevc_put_epel_uni_h_8_c_armv6;
++        c->put_hevc_epel_bi[i][0][1]    = ff_hevc_put_epel_bi_h_8_c_armv6;
++        c->put_hevc_epel_uni_w[i][0][1] = ff_hevc_put_epel_uni_w_h_8_c_armv6;
++        c->put_hevc_epel[i][1][1]       = ff_hevc_put_epel_hv_8_c_armv6;
++        c->put_hevc_epel_uni[i][1][1]   = ff_hevc_put_epel_uni_hv_8_c_armv6;
++        c->put_hevc_epel_bi[i][1][1]    = ff_hevc_put_epel_bi_hv_8_c_armv6;
++        c->put_hevc_epel_uni_w[i][1][1] = ff_hevc_put_epel_uni_w_hv_8_c_armv6;
++        c->put_hevc_qpel_bi_w[i][0][0]  = put_pel_bi_w_pixels_8_armv6;
++        c->put_hevc_qpel_bi_w[i][1][0]  = ff_hevc_put_qpel_bi_w_v_8_c_armv6;
++        c->put_hevc_qpel_bi_w[i][0][1]  = ff_hevc_put_qpel_bi_w_h_8_c_armv6;
++        c->put_hevc_qpel_bi_w[i][1][1]  = ff_hevc_put_qpel_bi_w_hv_8_c_armv6;
++        c->put_hevc_epel_bi_w[i][0][0]  = put_pel_bi_w_pixels_8_armv6;
++        c->put_hevc_epel_bi_w[i][1][0]  = ff_hevc_put_epel_bi_w_v_8_c_armv6;
++        c->put_hevc_epel_bi_w[i][0][1]  = ff_hevc_put_epel_bi_w_h_8_c_armv6;
++        c->put_hevc_epel_bi_w[i][1][1]  = ff_hevc_put_epel_bi_w_hv_8_c_armv6;
++        c->put_hevc_qpel_bi[i][0][0]    = ff_hevc_put_pel_bi_pixels_8_armv6;
++        c->put_hevc_epel_bi[i][0][0]    = ff_hevc_put_pel_bi_pixels_8_armv6;
++        c->put_hevc_qpel_uni_w[i][0][0] = ff_hevc_put_pel_uni_w_pixels_8_armv6;
++        c->put_hevc_epel_uni_w[i][0][0] = ff_hevc_put_pel_uni_w_pixels_8_armv6;
++    }
++}
+--- /dev/null
++++ b/libavcodec/arm/hevcdsp_qpel_armv6.S
+@@ -0,0 +1,306 @@
++/*
++ * ARMv6 HEVC vertical luma interpolation (8-bit)
++ *
++ * Copyright (c) 2026 Viktor Krapivin
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/arm/asm.S"
++
++#define MAX_PB_SIZE 64
++
++@ Vertical 8-tap luma filter, two columns at a time. Every source row is held
++@ as one register (pixel x in bits 0-15, pixel x + 1 in bits 16-31) in a
++@ rotating window of eight registers r4-r11; the filter taps are applied as
++@ shifts and adds on both lanes at once. The sum S = L + 65536 * H is exact,
++@ L and H being the filter outputs of the two columns.
++@
++@ r0 dst, r1 dststride (kind 1, 3) or src2 (kind 2), r2 src, r3 srcstride
++@ Locals: [sp] end of source, [sp, #4] columns left, [sp, #8] source column,
++@ [sp, #12] destination column, [sp, #16] src2 column / weight,
++@ [sp, #20] dststride / offset, [sp, #24] height * srcstride.
++
++.macro  qpv_load        rd
++        ldrb            lr,  [r2, #1]
++        ldrb            \rd, [r2], r3
++        orr             \rd, \rd, lr,  lsl #16
++.endm
++
++.macro  qpv_sum         f, a0, a1, a2, a3, a4, a5, a6, a7
++  .if \f == 1                                           @ -1 4 -10 58 17 -5 1 0
++        lsl             r12, \a3, #6
++        sub             r12, r12, \a3, lsl #2
++        sub             r12, r12, \a3, lsl #1
++        add             r12, r12, \a4, lsl #4
++        add             r12, r12, \a4
++        sub             r12, r12, \a2, lsl #3
++        sub             r12, r12, \a2, lsl #1
++        sub             r12, r12, \a5, lsl #2
++        sub             r12, r12, \a5
++        add             r12, r12, \a1, lsl #2
++        sub             r12, r12, \a0
++        add             r12, r12, \a6
++  .elseif \f == 2                                       @ -1 4 -11 40 40 -11 4 -1
++        add             lr,  \a3, \a4
++        lsl             r12, lr,  #5
++        add             r12, r12, lr,  lsl #3
++        add             lr,  \a2, \a5
++        sub             r12, r12, lr,  lsl #3
++        sub             r12, r12, lr,  lsl #1
++        sub             r12, r12, lr
++        add             lr,  \a1, \a6
++        add             r12, r12, lr,  lsl #2
++        add             lr,  \a0, \a7
++        sub             r12, r12, lr
++  .else                                                 @ 0 1 -5 17 58 -10 4 -1
++        lsl             r12, \a4, #6
++        sub             r12, r12, \a4, lsl #2
++        sub             r12, r12, \a4, lsl #1
++        add             r12, r12, \a3, lsl #4
++        add             r12, r12, \a3
++        sub             r12, r12, \a5, lsl #3
++        sub             r12, r12, \a5, lsl #1
++        sub             r12, r12, \a2, lsl #2
++        sub             r12, r12, \a2
++        add             r12, r12, \a6, lsl #2
++        sub             r12, r12, \a7
++        add             r12, r12, \a1
++  .endif
++.endm
++
++@ \t is free after the sum (it holds the oldest row).
++.macro  qpv_store       kind, t
++  .if \kind == 0                                        @ int16_t dst[x], dst[x + 1]
++        add             lr,  r12, #0x8000
++        pkhbt           r12, r12, lr
++        str             r12, [r0], #2 * MAX_PB_SIZE
++  .elseif \kind == 1                                    @ (S + 32) >> 6
++        sxth            lr,  r12
++        add             r12, r12, #0x208000
++        add             lr,  lr,  #32
++        usat            r12, #8,  r12, asr #22
++        usat            lr,  #8,  lr,  asr #6
++        orr             r12, lr,  r12, lsl #8
++        strh            r12, [r0], r1
++  .elseif \kind == 2                                    @ (S + src2 + 64) >> 7
++        add             r12, r12, #64
++        add             r12, r12, #0x400000
++        ldr             \t,  [r1], #2 * MAX_PB_SIZE
++        add             lr,  r12, #0x8000
++        pkhbt           r12, r12, lr
++        qadd16          r12, r12, \t
++        ldr             \t,  [sp, #20]
++        sxth            lr,  r12
++        usat            r12, #8,  r12, asr #23
++        usat            lr,  #8,  lr,  asr #7
++        orr             r12, lr,  r12, lsl #8
++        strh            r12, [r0]
++        add             r0,  r0,  \t
++  .else                                                 @ (S * w' + o') >> 13
++        ldr             \t,  [sp, #16]
++        sxth            lr,  r12
++        add             r12, r12, #0x8000
++        asr             r12, r12, #16
++        mul             lr,  \t,  lr
++        mul             r12, \t,  r12
++        ldr             \t,  [sp, #20]
++        add             lr,  lr,  \t
++        add             r12, r12, \t
++        usat            lr,  #8,  lr,  asr #13
++        usat            r12, #8,  r12, asr #13
++        orr             r12, lr,  r12, lsl #8
++        strh            r12, [r0], r1
++  .endif
++.endm
++
++.macro  qpv_row         f, kind, a0, a1, a2, a3, a4, a5, a6, a7
++        qpv_load        \a7
++        qpv_sum         \f, \a0, \a1, \a2, \a3, \a4, \a5, \a6, \a7
++        qpv_store       \kind, \a0
++.endm
++
++.macro  qpv_filter      f, kind
++7:      ldr             r2,  [sp, #8]
++        ldr             r0,  [sp, #12]
++  .if \kind == 2
++        ldr             r1,  [sp, #16]
++  .endif
++        qpv_load        r4
++        qpv_load        r5
++        qpv_load        r6
++        qpv_load        r7
++        qpv_load        r8
++        qpv_load        r9
++        qpv_load        r10
++        ldr             lr,  [sp, #24]
++        add             lr,  r2,  lr
++        str             lr,  [sp]
++8:      qpv_row         \f, \kind, r4,  r5,  r6,  r7,  r8,  r9,  r10, r11
++        qpv_row         \f, \kind, r5,  r6,  r7,  r8,  r9,  r10, r11, r4
++        qpv_row         \f, \kind, r6,  r7,  r8,  r9,  r10, r11, r4,  r5
++        qpv_row         \f, \kind, r7,  r8,  r9,  r10, r11, r4,  r5,  r6
++        ldr             lr,  [sp]
++        cmp             r2,  lr
++        beq             9f
++        qpv_row         \f, \kind, r8,  r9,  r10, r11, r4,  r5,  r6,  r7
++        qpv_row         \f, \kind, r9,  r10, r11, r4,  r5,  r6,  r7,  r8
++        qpv_row         \f, \kind, r10, r11, r4,  r5,  r6,  r7,  r8,  r9
++        qpv_row         \f, \kind, r11, r4,  r5,  r6,  r7,  r8,  r9,  r10
++        ldr             lr,  [sp]
++        cmp             r2,  lr
++        bne             8b
++9:      ldr             r2,  [sp, #8]
++        ldr             r0,  [sp, #12]
++        ldr             lr,  [sp, #4]
++        add             r2,  r2,  #2
++  .if \kind == 0
++        add             r0,  r0,  #4
++  .else
++        add             r0,  r0,  #2
++  .endif
++  .if \kind == 2
++        ldr             r1,  [sp, #16]
++        add             r1,  r1,  #4
++        str             r1,  [sp, #16]
++  .endif
++        subs            lr,  lr,  #2
++        str             r2,  [sp, #8]
++        str             r0,  [sp, #12]
++        str             lr,  [sp, #4]
++        bgt             7b
++        add             sp,  sp,  #28
++        pop             {r4-r11, pc}
++.endm
++
++@ Common part: r0 dst, r2 src, r3 srcstride, r12 height, lr my, r4 width.
++.macro  qpv_body        kind
++        sub             r2,  r2,  r3,  lsl #1
++        sub             r2,  r2,  r3                    @ src - 3 * srcstride
++        mul             r12, r3,  r12
++        str             r4,  [sp, #4]
++        str             r2,  [sp, #8]
++        str             r0,  [sp, #12]
++        str             r12, [sp, #24]
++        cmp             lr,  #2
++        beq             2f
++        bgt             3f
++        qpv_filter      1, \kind
++2:      qpv_filter      2, \kind
++3:      qpv_filter      3, \kind
++.endm
++
++@ void ff_hevc_put_qpel_v_8_armv6(int16_t *dst, const uint8_t *src,
++@                                 ptrdiff_t srcstride, int height,
++@                                 intptr_t mx, intptr_t my, int width)
++function ff_hevc_put_qpel_v_8_armv6, export=1
++        ldr             ip,  [sp, #8]
++        and             ip,  ip,  #1
++        orr             ip,  ip,  r3,  lsl #30
++        orr             ip,  ip,  r0,  lsl #30
++        cmp             ip,  #0
++        bne             X(ff_hevc_put_qpel_v_8_c_armv6)
++        push            {r4-r11, lr}
++        sub             sp,  sp,  #28
++        mov             r12, r3
++        mov             r3,  r2
++        mov             r2,  r1
++        ldr             lr,  [sp, #68]                  @ my
++        ldr             r4,  [sp, #72]                  @ width
++        qpv_body        0
++endfunc
++
++@ void ff_hevc_put_qpel_uni_v_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++@                                     const uint8_t *src, ptrdiff_t srcstride,
++@                                     int height, intptr_t mx, intptr_t my,
++@                                     int width)
++function ff_hevc_put_qpel_uni_v_8_armv6, export=1
++        ldr             ip,  [sp]
++        tst             ip,  #3
++        bne             X(ff_hevc_put_qpel_uni_v_8_c_armv6)
++        ldr             ip,  [sp, #12]
++        orr             ip,  ip,  r0
++        orr             ip,  ip,  r1
++        tst             ip,  #1
++        bne             X(ff_hevc_put_qpel_uni_v_8_c_armv6)
++        push            {r4-r11, lr}
++        sub             sp,  sp,  #28
++        ldr             r12, [sp, #64]                  @ height
++        ldr             lr,  [sp, #72]                  @ my
++        ldr             r4,  [sp, #76]                  @ width
++        qpv_body        1
++endfunc
++
++@ void ff_hevc_put_qpel_bi_v_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++@                                    const uint8_t *src, ptrdiff_t srcstride,
++@                                    const int16_t *src2, int height,
++@                                    intptr_t mx, intptr_t my, int width)
++function ff_hevc_put_qpel_bi_v_8_armv6, export=1
++        ldr             ip,  [sp, #4]
++        tst             ip,  #3
++        bne             X(ff_hevc_put_qpel_bi_v_8_c_armv6)
++        ldr             ip,  [sp, #16]
++        orr             ip,  ip,  r0
++        orr             ip,  ip,  r1
++        tst             ip,  #1
++        ldreq           ip,  [sp]                       @ src2
++        tsteq           ip,  #3
++        bne             X(ff_hevc_put_qpel_bi_v_8_c_armv6)
++        push            {r4-r11, lr}
++        sub             sp,  sp,  #28
++        ldr             r4,  [sp, #64]                  @ src2
++        ldr             r12, [sp, #68]                  @ height
++        ldr             lr,  [sp, #76]                  @ my
++        str             r1,  [sp, #20]
++        str             r4,  [sp, #16]
++        ldr             r4,  [sp, #80]                  @ width
++        qpv_body        2
++endfunc
++
++@ void ff_hevc_put_qpel_uni_w_v_8_armv6(uint8_t *dst, ptrdiff_t dststride,
++@                                       const uint8_t *src, ptrdiff_t srcstride,
++@                                       int height, int denom, int wx, int ox,
++@                                       intptr_t mx, intptr_t my, int width)
++@ ((S * wx + (1 << (shift - 1))) >> shift) + ox, shift = denom + 6, is
++@ evaluated as (S * (wx << (7 - denom)) + (1 << 12) + (ox << 13)) >> 13.
++function ff_hevc_put_qpel_uni_w_v_8_armv6, export=1
++        ldr             ip,  [sp]
++        tst             ip,  #3
++        bne             X(ff_hevc_put_qpel_uni_w_v_8_c_armv6)
++        ldr             ip,  [sp, #24]
++        orr             ip,  ip,  r0
++        orr             ip,  ip,  r1
++        tst             ip,  #1
++        bne             X(ff_hevc_put_qpel_uni_w_v_8_c_armv6)
++        ldr             ip,  [sp, #4]                   @ denom
++        cmp             ip,  #8
++        bhs             X(ff_hevc_put_qpel_uni_w_v_8_c_armv6)
++        push            {r4-r11, lr}
++        sub             sp,  sp,  #28
++        ldr             r4,  [sp, #72]                  @ wx
++        ldr             r5,  [sp, #76]                  @ ox
++        rsb             ip,  ip,  #7
++        lsl             r4,  r4,  ip
++        lsl             r5,  r5,  #13
++        add             r5,  r5,  #1 << 12
++        str             r4,  [sp, #16]
++        str             r5,  [sp, #20]
++        ldr             r12, [sp, #64]                  @ height
++        ldr             lr,  [sp, #84]                  @ my
++        ldr             r4,  [sp, #88]                  @ width
++        qpv_body        3
++endfunc

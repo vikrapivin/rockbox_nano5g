@@ -90,6 +90,23 @@ _rtpc:
     cmp     r1, r2
     blt     2b
 
+#ifdef IPOD_NANO5G
+    /* nano 5G: the bootloader runs from SDRAM (see boot.lds).
+     * The native SRAM stage enters with MMU/caches off. Older loaders may
+     * enter with a flat map and caches on: clean the relocated copy and
+     * discard stale instructions before start_loc disables MMU/caches. */
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, c14, 0  /* clean & invalidate dcache */
+    mcr     p15, 0, r0, c7, c10, 4  /* drain write buffer */
+    /* ARM1176 erratum 411920; IRQ/FIQ remain masked from entry. */
+    .rept   4
+    mcr     p15, 0, r0, c7, c5, 0   /* invalidate icache and BTB */
+    .endr
+    .rept   11
+    nop
+    .endr
+    mcr     p15, 0, r0, c7, c5, 4   /* flush prefetch buffer */
+#endif
     ldr     pc, =start_loc    /* jump to the relocated start_loc: */
 
     .section .init.text,"ax",%progbits
@@ -109,6 +126,28 @@ start_loc:
     mov     r0, #0
     mcr     p15, 0, r0, c7, c10, 4  /* drain write buffer */
     mcr     p15, 0, r0, c7, c5, 0   /* invalidate icache */
+
+#elif defined(IPOD_NANO5G)
+    mrc     p15, 0, r0, c1, c0, 0
+    bic     r0, r0, #0x1000
+    bic     r0, r0, #0x5
+    mcr     p15, 0, r0, c1, c0, 0   /* disable caches and protection unit */
+
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, c14, 0  /* clean & invalidate dcache */
+    mcr     p15, 0, r0, c7, c10, 4  /* drain write buffer */
+    /* ARM1176 erratum 411920: a single icache invalidate
+     * may leave stale lines; IRQ/FIQ remain masked from entry. */
+    .rept   4
+    mcr     p15, 0, r0, c7, c5, 0   /* invalidate icache and BTB */
+    .endr
+    .rept   11
+    nop
+    .endr
+    mcr     p15, 0, r0, c7, c5, 4   /* flush prefetch buffer */
+
+    mcr     p15, 0, r0, c8, c7, 0   /* invalidate all unlocked entries in TLB */
+    mcr     p15, 0, r0, c13, c0, 0  /* disable context id register */
 
 #elif defined(IPOD_NANO4G)
     /* 0x100000 in WDTCON is a SoC reset. 0 stops the bootrom watchdog
@@ -238,6 +277,21 @@ start_loc:
     mcr     p15, 0, r0, c7, c10, 4  /* drain write buffer */
     mcr     p15, 0, r0, c7, c5, 0   /* invalidate icache */
     mcr     p15, 0, r0, c7, c5, 6   /* flush branch target cache */
+    mcr     p15, 0, r0, c7, c5, 4   /* flush prefetch buffer */
+#elif defined(IPOD_NANO5G)
+    /* memory_init enabled caches before the vector/icode copies above.
+     * Publish those stores before fetching instructions from IRAM. Keep this
+     * inline in DRAM: the normal cache helper is itself in the copied icode.
+     * IRQ/FIQ remain masked throughout the erratum 411920 workaround. */
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, c14, 0  /* clean & invalidate dcache */
+    mcr     p15, 0, r0, c7, c10, 4  /* data synchronization barrier */
+    .rept   4
+    mcr     p15, 0, r0, c7, c5, 0   /* invalidate icache and BTB */
+    .endr
+    .rept   11
+    nop
+    .endr
     mcr     p15, 0, r0, c7, c5, 4   /* flush prefetch buffer */
 #endif
 #endif

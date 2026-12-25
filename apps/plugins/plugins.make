@@ -73,6 +73,24 @@ endif # if SELECTED_PLUGINS_SUBDIRS
 
 PLUGIN_LIBS := $(PLUGINLIB) $(PLUGINBITMAPLIB) $(SETJMPLIB) $(FIXEDPOINTLIB)
 
+# the OpenGL ES library (lib/gles): only these plugins link it
+include $(ROOTDIR)/lib/gles/gles.make
+$(BUILDDIR)/apps/plugins/gles_demo.rock $(BUILDDIR)/apps/plugins/gles2_demo.rock $(BUILDDIR)/apps/plugins/gpu_swarm.rock $(BUILDDIR)/apps/plugins/gpu_vortex.rock $(BUILDDIR)/apps/plugins/gpu_shardfall.rock: $(GLESLIB)
+$(BUILDDIR)/apps/plugins/gles_demo.o $(BUILDDIR)/apps/plugins/gles2_demo.o: $(GLES_VGP_HDR)
+
+# gles2_demo's vertex shaders (apps/plugins/gles2_demo/*.vert) compiled at build time by tools/glslc into
+# GL_SHADER_BINARY_VGP_N5G binaries (gles2_demo_shaders.h in $(BUILDDIR), found through -I$(BUILDDIR))
+GLES2_DEMO_VERT := $(addprefix $(APPSDIR)/plugins/gles2_demo/, lit.vert twist.vert lights.vert)
+GLES2_DEMO_HDR := $(BUILDDIR)/gles2_demo_shaders.h
+
+$(GLES2_DEMO_HDR): $(GLES2_DEMO_VERT) $(TOOLSDIR)/glslc
+	$(call PRINTS,GLSLC $(@F))$(TOOLSDIR)/glslc \
+	    -c lit_vs $(APPSDIR)/plugins/gles2_demo/lit.vert a_pos=0 a_nrm=1 a_uv=2 \
+	    -c twist_vs $(APPSDIR)/plugins/gles2_demo/twist.vert a_pos=0 a_bone=1 \
+	    -c lights_vs $(APPSDIR)/plugins/gles2_demo/lights.vert a_xz=0 > $@.tmp && mv $@.tmp $@ || { rm -f $@.tmp; false; }
+$(BUILDDIR)/apps/plugins/gles2_demo.o: $(GLES2_DEMO_HDR)
+CLEANOBJS += $(GLES2_DEMO_HDR)
+
 # include <dir>.make from each subdir (yay!)
 $(foreach dir,$(PLUGINSUBDIRS),$(eval include $(dir)/$(notdir $(dir)).make))
 

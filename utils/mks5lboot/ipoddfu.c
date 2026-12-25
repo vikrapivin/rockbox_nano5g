@@ -945,6 +945,20 @@ static int ipoddfu_download_file(struct dfuDev* dfuh,
         goto error;
     }
 
+    /* Nano 5G WTF answers the first GETSTATUS after the ZLP with
+     * dfuMANIFEST_SYNC, the next one finalizes the image (dfuMANIFEST) */
+    for (int i = 0; state == dfuMANIFEST_SYNC && status == errNONE; i++) {
+        if (i == 50) {
+            dfuapi_set_err(dfuh, "DFU download failed: manifest timeout");
+            goto error;
+        }
+        if (dfuapi_req_getstatus(dfuh, &status, &poll_tmo, &state)
+                != DFUAPISuccess)
+            goto ok; /* re-enumeration = the image started */
+        if (state == dfuMANIFEST_SYNC)
+            sleep_ms(50);
+    }
+
     if (state != dfuMANIFEST) {
         if (status == errFIRMWARE)
             dfuapi_set_err(dfuh, "DFU download failed: corrupt firmware");
@@ -992,7 +1006,8 @@ int ipoddfu_send(int pid, unsigned char *data, int size,
 
     dfuh = dfuapi_create();
 
-    if (size < 4 || memcmp(data, IM3_IDENT, 4)) {
+    if (size < 4 || (memcmp(data, IM3_IDENT, 4) &&
+                     memcmp(data, IMG1_N5G_IDENT, 4))) {
         dfuapi_set_err(dfuh, "Bad DFU image data");
         goto error;
     }

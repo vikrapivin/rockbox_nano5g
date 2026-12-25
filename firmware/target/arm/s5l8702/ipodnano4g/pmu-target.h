@@ -70,6 +70,7 @@ enum d1759_reg_eventc {
 enum d1759_reg_statusa {
     D1759_STATUSA_VBUS      = 0x08,
     D1759_STATUSA_INPUT1    = 0x20,
+    D1759_STATUSA_VBUSRAW   = 0x40, /* nano 5G: VBUS also while the input is off */
 };
 enum d1759_reg_statusb {
     D1759_STATUSB_INPUT2    = 0x01,
@@ -77,6 +78,7 @@ enum d1759_reg_statusb {
 };
 enum d1759_reg_statusc {
     D1759_STATUSC_VADAPTOR  = 0x08,
+    D1759_STATUSC_INPUT2    = 0x01, /* nano 5G: second power input (dock) */
 };
 
 enum d1759_reg_irqmaska {
@@ -119,6 +121,7 @@ enum d1759_reg_ledctl {
 
 enum d1759_reg_sysctrl {
     D1759_SYSCTRL_STBY      = 0x01, /* OR into 0x0a; do not replace 0x70 */
+    D1759_SYSCTRL_INPUTOFF  = 0x08, /* nano 5G: USB input switched off */
 };
 
 enum d1759_reg_chctl {
@@ -146,7 +149,11 @@ enum d1759_reg_adcctl {
 
 // #define GPIO_EINT_PMU   5   // 0.5
 // #define GPIO_EINT_PMU   14  // 1.6
+#ifdef IPOD_NANO5G
+#define GPIO_EINT_PMU   71  // 8.7
+#else
 #define GPIO_EINT_PMU   46  // 5.6
+#endif
 // #define GPIO_EINT_PMU   76  // 9.4
 // #define GPIO_EINT_PMU   91  // B.3
 // #define GPIO_EINT_PMU   97  // C.1
@@ -182,7 +189,7 @@ extern unsigned char pmu_chctl_boot;
 // void pmu_ldo_power_off(unsigned int ldo);
 void pmu_set_wake_condition(unsigned char condition);
 void pmu_enter_standby(void);
-void pmu_set_backlight(unsigned char output, bool on);
+int pmu_set_backlight(unsigned char output, bool on);
 // void pmu_nand_power(bool on);
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
 void pmu_set_cpu_voltage(unsigned mv);
@@ -191,7 +198,28 @@ void pmu_set_cpu_voltage(unsigned mv);
 void pmu_read_rtc(unsigned char* buffer);
 void pmu_write_rtc(unsigned char* buffer);
 #endif
+#ifdef IPOD_NANO5G
+/* USB input budget: 0 suspends the input, 100 or 500 mA */
+void pmu_set_usblimit(int ma);
+bool pmu_usb_present(void);
+
+enum pmu_charger_state {
+    PMU_CHARGER_OFF,
+    PMU_CHARGER_CHARGING,
+    PMU_CHARGER_CHARGED,
+};
+int pmu_charging_state(void);    /* enum pmu_charger_state, -1 on I2C error */
+
+/* Read-only diagnostic snapshot, serialized against USB policy changes.
+ * Budgets: -2 pending/unknown, -1 detached, 0 suspended, 100/500 mA. */
+struct pmu_charge_debug {
+    unsigned char status[3], system, control, setting;
+    int requested_ma, applied_ma, state;
+};
+bool pmu_get_charge_debug(struct pmu_charge_debug *snapshot);
+#else
 void pmu_set_usblimit(bool fast_charge);
+#endif
 
 unsigned short pmu_read_adc(const struct pmu_adc_channel *ch);
 unsigned short pmu_read_adc_mux(int mux);

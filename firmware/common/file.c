@@ -343,15 +343,19 @@ static int close_internal(struct filestr_desc *file)
     /* call only when holding WRITER lock (updates directory entries) */
     int rc;
 
+#ifndef BOOTLOADER_READONLY
     if ((file->stream.flags & (FD_WRITE|FD_NONEXIST)) == FD_WRITE)
     {
         rc = fsync_internal(file);
         if (rc < 0)
             FILE_ERROR(ERRNO, rc * 10 - 1);
     }
+#endif
 
     rc = 0;
+#ifndef BOOTLOADER_READONLY
 file_error:;
+#endif
     int rc2 = close_stream_internal(&file->stream);
     if (rc2 < 0 && rc >= 0)
         rc = rc2 * 10 - 2;
@@ -619,6 +623,10 @@ static inline ssize_t readwrite_partial(struct filestr_desc *file,
 static ssize_t readwrite(struct filestr_desc *file, void *buf, size_t nbyte,
                          bool write)
 {
+#ifdef BOOTLOADER_READONLY
+    if (write)
+        return -1;
+#endif
 #ifndef LOGF_ENABLE /* wipes out log before you can save it */
     DEBUGF("readwrite(%p,%lx,%lu,%s)\n",
            file, (long)buf, (unsigned long)nbyte, write ? "write" : "read");

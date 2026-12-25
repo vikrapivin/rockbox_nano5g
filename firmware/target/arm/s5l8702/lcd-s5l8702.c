@@ -37,6 +37,10 @@
 #include "dma-s5l8702.h"
 #include "lcd-s5l8702.h"
 #include "lcd-target.h"
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+#include "nano5g-video.h"
+#include "video-display-nano5g.h"
+#endif
 #if defined(HAVE_COMPOSITE_VIDEO_OUT) && !defined(BOOTLOADER)
 #include "videoout.h"
 #endif
@@ -95,8 +99,13 @@
 #define LCD_MODE_P16    0x80100db0          // LCD_MODE_P16T1       // TBC: DB[17:10,8:1]
 #define LCD_MODE_P18    0x80000da8          // LCD_MODE_P18T1       // TBC: DB[17:10,8:1]
 
+#if CONFIG_CPU == S5L8730
+#define LCD_MODE_S8     0x01000c20          // nano5g: as the nano4g but bits 31..30 clear
+#define LCD_MODE_S9     0x01100db8          // nano5g
+#else
 #define LCD_MODE_S8     0x41000c20          // nano4g
 #define LCD_MODE_S9     0x41100db8          // nano4g
+#endif
 
 
 
@@ -179,11 +188,17 @@ static struct dmac_tsk lcd_dma_tskbuf[LCD_DMA_TSKBUF_SZ];
 static struct dmac_lli volatile \
             lcd_dma_llibuf[LCD_DMA_LLIBUF_SZ] CACHEALIGN_ATTR;
 
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+static void lcd_dma_done(void *cb_data);
+#define LCD_DMA_CB lcd_dma_done
+#else
+#define LCD_DMA_CB NULL
+#endif
 static struct dmac_ch lcd_dma_ch =
 {
     .dmac = &s5l8702_dmac0,
     .prio = DMAC_CH_PRIO(4),
-    .cb_fn = NULL,
+    .cb_fn = LCD_DMA_CB,
 
     .tskbuf = lcd_dma_tskbuf,
     .tskbuf_mask = LCD_DMA_TSKBUF_SZ - 1,
@@ -194,6 +209,7 @@ static struct dmac_ch lcd_dma_ch =
     .llibuf_bus = DMAC_MASTER_AHB1,
 };
 
+#if !defined(IPOD_NANO5G) || !defined(BOOTLOADER)
 static struct dmac_ch_cfg lcd_dma_ch_cfg =
 {
     .srcperi = S5L8702_DMAC0_PERI_MEM,
@@ -209,6 +225,7 @@ static struct dmac_ch_cfg lcd_dma_ch_cfg =
     .prot    = DMAC_PROT_CACH | DMAC_PROT_BUFF | DMAC_PROT_PRIV,
     .lli_xfer_max_count = DMAC_LLI_MAX_COUNT,
 };
+#endif
 
 
 /*** clocks ***/
@@ -234,7 +251,7 @@ static void lcd_target_enable_clocks(bool enable)
 #endif
 
     clockgate_enable(CLOCKGATE_LCD, enable);
-#ifdef IPOD_NANO4G
+#if defined(IPOD_NANO4G) || defined(IPOD_NANO5G)
     clockgate_enable(CLOCKGATE_LCD_2, enable);
 #endif
 }
@@ -255,10 +272,47 @@ void lcd_videoout_clock_release(void)
 
 /*** LCD controller - low level functions ***/
 
+#ifdef IPOD_NANO5G
+/* Latch a controller failure: continuing a partial command sequence is not
+ * safe. The loader can inspect this even if the LCD cannot display an error. */
+static bool lcd_fault;
+static bool lcd_in_panic;
+
+void lcd_prepare_panic(void)
+{
+    /* Also route updates made by the backtrace code through polled output. */
+    lcd_in_panic = true;
+}
+
+static bool lcd_wait_status(uint32_t mask, uint32_t value)
+{
+    if (lcd_fault)
+        return false;
+    if ((LCD_STATUS & mask) == value)
+        return true;
+    uint32_t start = USEC_TIMER;
+    unsigned polls = 100000;
+    while ((LCD_STATUS & mask) != value)
+    {
+        if ((uint32_t)(USEC_TIMER - start) >= 10000 || !--polls)
+        {
+            lcd_fault = true;
+            lcd_ispowered = false;
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 static void s5l_lcd_write_config(uint32_t config) ICODE_ATTR;
 static void s5l_lcd_write_config(uint32_t config)
 {
+#ifdef IPOD_NANO5G
+    if (!lcd_wait_status(2, 2)) return;
+#else
     while (!(LCD_STATUS & 0x2));
+#endif
     udelay(1);
     LCD_CON = config;
 }
@@ -266,14 +320,22 @@ static void s5l_lcd_write_config(uint32_t config)
 static void s5l_lcd_write_cmd(uint16_t cmd) ICODE_ATTR;
 static void s5l_lcd_write_cmd(uint16_t cmd)
 {
+#ifdef IPOD_NANO5G
+    if (!lcd_wait_status(0x10, 0)) return;
+#else
     while (LCD_STATUS & 0x10);
+#endif
     LCD_WCMD = cmd;
 }
 
 static void s5l_lcd_write_data(uint16_t data) ICODE_ATTR;
 static void s5l_lcd_write_data(uint16_t data)
 {
+#ifdef IPOD_NANO5G
+    if (!lcd_wait_status(0x10, 0)) return;
+#else
     while (LCD_STATUS & 0x10);
+#endif
     LCD_WDATA = data;
 }
 
@@ -290,9 +352,31 @@ static void s5l_lcd_recv_cmd8(uint8_t cmd, int len, uint8_t *buf)
 {
     s5l_lcd_write_cmd(cmd);
     while (len--) {
+#ifdef IPOD_NANO5G
+        /* The original firmware waits for FIFO space before starting a read,
+         * then gives the response 100 us. A missing panel must not hang
+         * startup forever; a zero ID lets the target retry detection. */
+        if (!lcd_wait_status(0x10, 0))
+        {
+            memset(buf, 0, len + 1);
+            return;
+        }
+        LCD_RDATA = 0;
+        uint32_t start = USEC_TIMER;
+        unsigned polls = 10000;
+        while (!(LCD_STATUS & 1))
+        {
+            if ((uint32_t)(USEC_TIMER - start) >= 100 || !--polls)
+            {
+                memset(buf, 0, len + 1);
+                return;
+            }
+        }
+#else
         while (!(LCD_STATUS & 0x2));
         LCD_RDATA = 0;
         while (!(LCD_STATUS & 1));
+#endif
         *buf++ = LCD_DBUFF >> 1;
     }
 }
@@ -301,6 +385,73 @@ static void s5l_lcd_recv_cmd8(uint8_t cmd, int len, uint8_t *buf)
 #define s5l_lcd_set_command_mode()  s5l_lcd_write_config(lcd_cmd_mode)
 #define s5l_lcd_set_frame_mode()    s5l_lcd_write_config(lcd_frame_mode)
 
+#ifdef S5L_LCD_WITH_FILL
+static void displaylcd_setup(int x, int y, int width, int height);
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+/* lcd_awake(): the iPod OS re-runs the panel's init table with the current
+ * image in place of the white fill (sequence op 1 with an image), so the panel comes back showing the screen instead of
+ * flashing white first. */
+static bool lcd_fill_from_fb;
+#endif
+#endif
+
+/* The three sequence steps. A target that defines S5L_LCD_SEQ_FUNCTIONS
+ * writes its sequences as C functions calling these; the others use the
+ * byte-coded sequences below. */
+#ifndef S5L_LCD_SEQ_FUNCTIONS
+static
+#endif
+void s5l_lcd_seq_cmd(uint8_t cmd, int len, const uint8_t *data)
+{
+    s5l_lcd_send_cmd8(cmd, len, (uint8_t *)data);
+}
+
+#ifndef S5L_LCD_SEQ_FUNCTIONS
+static
+#endif
+void s5l_lcd_seq_sleep(int ticks)
+{
+#if defined(IPOD_NANO5G) && defined(BOOTLOADER)
+    /* The first screen must work with interrupts still masked. */
+    udelay(ticks * (1000000 / HZ));
+#else
+    sleep(ticks);
+#endif
+}
+
+#ifdef S5L_LCD_WITH_FILL
+#ifndef S5L_LCD_SEQ_FUNCTIONS
+static
+#endif
+void s5l_lcd_seq_fill(void)
+{
+    /* Paint the whole panel memory white (the original firmware does this
+     * inside its init and power-down sequences, so no stale picture is
+     * shown when the display is switched on). */
+    int n = LCD_WIDTH * LCD_HEIGHT;
+    displaylcd_setup(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    s5l_lcd_set_frame_mode();
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+    if (lcd_fill_from_fb)
+    {
+        const fb_data *p = FBADDR(0, 0);
+        while (n--)
+            s5l_lcd_write_data(*p++);
+    }
+    else
+#endif
+    while (n--)
+        s5l_lcd_write_data(0xffff);
+    s5l_lcd_set_command_mode();
+}
+#endif
+
+#ifdef S5L_LCD_SEQ_FUNCTIONS
+static void s5l_lcd_run_seqfn(void *fn)
+{
+    ((void (*)(void))fn)();
+}
+#else
 static void s5l_lcd_run_seq8(void *seq8)
 {
     uint8_t *seq = seq8;
@@ -311,19 +462,25 @@ static void s5l_lcd_run_seq8(void *seq8)
         {
             uint8_t cmd = *seq++;
             int len = *seq++;
-            s5l_lcd_send_cmd8(cmd, len, seq);
+            s5l_lcd_seq_cmd(cmd, len, seq);
             seq += len;
             break;
         }
         case SLEEP:
-            sleep(*seq++);
+            s5l_lcd_seq_sleep(*seq++);
             break;
+#ifdef S5L_LCD_WITH_FILL
+        case FILL:
+            s5l_lcd_seq_fill();
+            break;
+#endif
         case END:
         default:
             /* bye */
             return;
     }
 }
+#endif
 
 #ifdef S5L_LCD_WITH_CMDSET16
 static void s5l_lcd_write_reg(uint16_t cmd, uint16_t data) ICODE_ATTR;
@@ -426,6 +583,9 @@ static void displaylcd_dma(int pixels) ICODE_ATTR;
 static void displaylcd_dma(int pixels)
 {
     s5l_lcd_set_frame_mode();
+#ifdef IPOD_NANO5G
+    if (lcd_fault) return;
+#endif
     commit_dcache();
     dmac_ch_queue(&lcd_dma_ch, displaylcd_buffer(),
             (void*)S5L8702_DADDR_PERI_LCD_WR, pixels*2, NULL);
@@ -434,13 +594,194 @@ static void displaylcd_dma(int pixels)
 #endif
 }
 
-// TODO: wait if there is a DMA transfer in progress
-static void displaylcd_wait_dma(void) ICODE_ATTR;
-static void displaylcd_wait_dma(void)
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+static bool composed_pending, composed_failed;
+static void drain_composed(void);
+/* video transfers: started by present_rgb565/present_nv12_planes */
+static volatile int video_inflight;  /* 0 none, 1 direct RGB DMA, 2 composed */
+static void video_done(void)
 {
-    while (dmac_ch_running(&lcd_dma_ch))
-        yield();
+    video_inflight=0;
 }
+static void video_submitted(int kind)
+{
+    video_inflight=kind;
+}
+/* DMA completion interrupt: cb_data marks a direct video transfer */
+static void lcd_dma_done(void *cb_data)
+{
+    if(cb_data && video_inflight==1) video_done();
+}
+#endif
+
+// TODO: wait if there is a DMA transfer in progress
+static bool displaylcd_wait_dma(void) ICODE_ATTR;
+static bool displaylcd_wait_dma(void)
+{
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+    drain_composed(); /* ordinary LCD DMA, power saving and video share the bus */
+#endif
+#ifdef IPOD_NANO5G
+    uint32_t start = USEC_TIMER;
+    unsigned polls = 100000;
+#endif
+    while (dmac_ch_running(&lcd_dma_ch))
+    {
+#ifdef IPOD_NANO5G
+        if ((uint32_t)(USEC_TIMER - start) >= 100000 || !--polls)
+        {
+            /* A direct video source may be freed after this fence returns.
+             * Stop the reader even when completion never arrives. */
+            dmac_ch_stop(&lcd_dma_ch);
+#if !defined(BOOTLOADER)
+            if (video_inflight == 1) video_done();
+#endif
+            lcd_fault = true;
+            lcd_ispowered = false;
+            return false;
+        }
+#endif
+        yield();
+    }
+    return true;
+}
+
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+#define COMPOSE_REG(o) (*(volatile uint32_t *)(0x38300000u+(o)))
+static bool composed_wait(void)
+{
+    uint32_t start=USEC_TIMER;
+    unsigned polls=100000;
+    while(COMPOSE_REG(0x8c)&3) {
+        if((uint32_t)(USEC_TIMER-start)>=100000 || !--polls) {
+            if(video_inflight==2) video_done();
+            return false;
+        }
+        yield();
+    }
+    if(video_inflight==2) video_done();
+    return true;
+}
+static void drain_composed(void)
+{
+    if(!composed_pending) return;
+    bool complete=composed_wait();
+    n5video_finish(complete);
+    composed_pending=false;
+    composed_failed|=!complete;
+}
+static int finish_camera_frame(void)
+{
+    mutex_lock(&lcd_mutex);
+    bool complete=displaylcd_wait_dma(); /* also drains the compositor */
+    int result=!complete || composed_failed || lcd_fault ? -1 : 0;
+    composed_failed=false;
+    mutex_unlock(&lcd_mutex);
+    return result;
+}
+static bool video_transfer_busy(void)
+{
+    static bool waiting;
+    static uint32_t since;
+    static unsigned polls;
+    if(!(composed_pending && (COMPOSE_REG(0x8c)&3)) &&
+       !dmac_ch_running(&lcd_dma_ch)) {
+        if(video_inflight==2) video_done();
+        waiting=false;
+        return false;
+    }
+    uint32_t now=USEC_TIMER;
+    if(!waiting) {waiting=true;since=now;polls=0;}
+    /* Healthy transfers never block the decoder. A stuck reader must still
+     * enter the existing bounded fence/abort path, including at EOF when no
+     * further queue-slot reuse would otherwise trigger a fence. */
+    if((uint32_t)(now-since)>=100000 || ++polls>=100000) {
+        waiting=false;
+        return false;
+    }
+    return true;
+}
+static int present_nv12_planes(const uint8_t *luma,const uint8_t *chroma,unsigned pitch,
+                               unsigned width,unsigned height,
+                               unsigned sar_num,unsigned sar_den)
+{
+    if(lcd_in_panic) return -1;
+    mutex_lock(&lcd_mutex);
+    if(video_transfer_busy()) {
+        mutex_unlock(&lcd_mutex);
+        return N5VIDEO_BUSY;
+    }
+    drain_composed();
+    int result=!lcd_fault && !lcd_ispowered ? N5VIDEO_ASLEEP : -1;
+    if(composed_failed) {
+        composed_failed=false;result=-1;
+    } else if(!lcd_fault && lcd_ispowered && displaylcd_wait_dma() && composed_wait()) {
+        extern uint8_t lcd_id[4];
+        if(n5video_prepare_planes(luma,chroma,pitch,width,height,sar_num,sar_den,lcd_id[2])) {
+            /* Hold the composed transfer, select full-panel
+             * GRAM, then release. Source ownership lasts until the next
+             * submission/finish; all ordinary LCD users drain it first. */
+            COMPOSE_REG(0x80)=1;
+            displaylcd_setup(0,0,LCD_WIDTH,LCD_HEIGHT);
+            s5l_lcd_set_frame_mode();
+            if(!lcd_fault) {
+                COMPOSE_REG(0x80)=0;
+                video_submitted(2);
+                composed_pending=true;result=0;
+            } else n5video_finish(false);
+        }
+    }
+    mutex_unlock(&lcd_mutex);
+    return result;
+}
+static int present_nv12_frame(const uint8_t *nv12,unsigned width,unsigned height,
+                              unsigned sar_num,unsigned sar_den)
+{
+    return present_nv12_planes(nv12,nv12+width*height,width,width,height,sar_num,sar_den);
+}
+static int present_rgb565_frame(const uint16_t *pixels)
+{
+    if(lcd_in_panic) return -1;
+    mutex_lock(&lcd_mutex);
+    if(video_transfer_busy()) {
+        mutex_unlock(&lcd_mutex);
+        return N5VIDEO_BUSY;
+    }
+    /* BUSY retains the preceding source; other results release it. */
+    bool complete=displaylcd_wait_dma();
+    int result=-1;
+    uintptr_t address=(uintptr_t)pixels & 0x7fffffffu;
+    const unsigned bytes=LCD_WIDTH*LCD_HEIGHT*sizeof(*pixels);
+    if(complete && !composed_failed && !lcd_fault) {
+        if(!lcd_ispowered) result=N5VIDEO_ASLEEP;
+        else if(!(address&31) && address>=0x08000000u &&
+                address<=0x0c000000u-bytes) {
+            displaylcd_setup(0,0,LCD_WIDTH,LCD_HEIGHT);
+            s5l_lcd_set_frame_mode();
+            if(!lcd_fault) {
+                /* The frame stays owned by the caller until the next fence.
+                 * Publish only this source; dmac_ch_queue publishes its LLIs. */
+                commit_dcache_range(pixels,bytes);
+                video_submitted(1);
+                dmac_ch_queue(&lcd_dma_ch,(void *)address,
+                        (void *)S5L8702_DADDR_PERI_LCD_WR,bytes,(void *)&video_inflight);
+                result=0;
+            }
+        }
+    }
+    composed_failed=false;
+    mutex_unlock(&lcd_mutex);
+    return result;
+}
+static int nv12_supported(unsigned width,unsigned height,unsigned sar_num,unsigned sar_den)
+{
+    return n5video_supported(width,height,sar_num,sar_den);
+}
+const struct n5video_api nano5g_video_api={
+    finish_camera_frame,present_rgb565_frame,
+    present_nv12_frame,nv12_supported,present_nv12_planes
+};
+#endif
 
 #ifdef HAVE_HW_VIDEO_DISPLAY
 void lcd_video_delay(void)
@@ -561,6 +902,27 @@ void lcd_video_finish(void)
 void lcd_update_rect(int, int, int, int) ICODE_ATTR;
 void lcd_update_rect(int x, int y, int width, int height)
 {
+#ifdef IPOD_NANO5G
+    if (lcd_in_panic)
+    {
+        lcd_update_panic();
+        return;
+    }
+#endif
+#if defined(IPOD_NANO5G) && defined(BOOTLOADER)
+    /* Polled +0x40 data port, as the original firmware uses. Boot messages do not
+     * need DMA and must also work during an interrupt/startup failure. */
+    if (!lcd_ispowered || width <= 0 || height <= 0)
+        return;
+    displaylcd_setup(x, y, width, height);
+    s5l_lcd_set_frame_mode();
+    for (int row = 0; row < height; row++)
+    {
+        const fb_data *p = FBADDR(x, y + row);
+        for (int col = 0; col < width; col++)
+            s5l_lcd_write_data(p[col]);
+    }
+#else
     int pixels = width * height;
 #if defined(HAVE_COMPOSITE_VIDEO_OUT) && !defined(BOOTLOADER)
     int original_height = height;
@@ -581,7 +943,12 @@ void lcd_update_rect(int x, int y, int width, int height)
         //      since it does not check the same status bit as when writing command/data
 
 #ifndef LCD_DMA_OVERLAP
-        displaylcd_wait_dma();
+        if (!displaylcd_wait_dma())
+        {
+            mutex_unlock(&lcd_mutex);
+            return;
+        }
+
         displaylcd_setup(x, y, width, height);
 #endif
 
@@ -612,7 +979,46 @@ void lcd_update_rect(int x, int y, int width, int height)
         displaylcd_dma(pixels);
     }
     mutex_unlock(&lcd_mutex);
+#endif
 }
+
+#ifdef IPOD_NANO5G
+void lcd_update_panic(void)
+{
+    if (lcd_fault || !lcd_ispowered)
+        return;
+#ifndef BOOTLOADER
+    if(composed_pending) {
+        n5video_finish(false);composed_pending=false;
+    }
+    /* IRQs are masked and the scheduler is no longer available. Cancel the
+     * LCD channel directly; dmac_ch_stop itself has an unbounded active wait.
+     * This is terminal panic handling, so the task queue is never reused. */
+    uint32_t base = lcd_dma_ch.baddr;
+    if (base)
+    {
+        DMACCxCONFIG(base) &= ~DMACCxCONFIG_E_BIT;
+        uint32_t start = USEC_TIMER;
+        unsigned polls = 100000;
+        while (DMACCxCONFIG(base) & DMACCxCONFIG_A_BIT)
+            if ((uint32_t)(USEC_TIMER - start) >= 10000 || !--polls)
+            {
+                lcd_fault = true;
+                lcd_ispowered = false;
+                return;
+            }
+    }
+#endif
+    displaylcd_setup(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    s5l_lcd_set_frame_mode();
+    for (int y = 0; y < LCD_HEIGHT && !lcd_fault; y++)
+    {
+        const fb_data *p = FBADDR(0, y);
+        for (int x = 0; x < LCD_WIDTH && !lcd_fault; x++)
+            s5l_lcd_write_data(p[x]);
+    }
+}
+#endif
 
 /* Line write helper function for lcd_yuv_blit. Writes two lines of yuv420. */
 extern void lcd_write_yuv420_lines(unsigned char const * const src[3],
@@ -665,6 +1071,20 @@ void lcd_blit_yuv(unsigned char * const src[3],
     unsigned int z;
     unsigned char const * yuv_src[3];
 
+#ifdef IPOD_NANO5G
+    /* MPEG uses landscape coordinates on portrait displays. */
+    const int screen_width = LCD_HEIGHT, screen_height = LCD_WIDTH;
+
+    /* The converter consumes 2x2 blocks. Never round past the source or
+     * enter the do/while with zero row pairs. */
+    if (src_x < 0 || src_y < 0 || x < 0 || y < 0 ||
+        x >= screen_width || y >= screen_height || stride <= src_x)
+        return;
+    width = MIN(width, MIN(stride - src_x, screen_width - x)) & ~1;
+    height = MIN(height, screen_height - y) & ~1;
+    if (width <= 0 || height <= 0)
+        return;
+#else
     width = (width + 1) & ~1;       /* ensure width is even */
 
 #if LCD_WIDTH < LCD_HEIGHT
@@ -672,6 +1092,7 @@ void lcd_blit_yuv(unsigned char * const src[3],
     if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
         x + width > LCD_HEIGHT || y + height > LCD_WIDTH)
         return;
+#endif
 #endif
 
 #if defined(HAVE_COMPOSITE_VIDEO_OUT) && !defined(BOOTLOADER)
@@ -695,7 +1116,11 @@ void lcd_blit_yuv(unsigned char * const src[3],
     {
         out = displaylcd_buffer();
 #ifndef LCD_DMA_OVERLAP
-        displaylcd_wait_dma();
+        if (!displaylcd_wait_dma())
+        {
+            mutex_unlock(&lcd_mutex);
+            return;
+        }
 #endif
 
 #if defined(HAVE_COMPOSITE_VIDEO_OUT) && !defined(BOOTLOADER)
@@ -726,7 +1151,7 @@ void lcd_blit_yuv(unsigned char * const src[3],
         do {
             lcd_write_yuv420_lines(yuv_src, out, width, stride);
             yuv_src[0] += stride << 1;
-            yuv_src[1] += stride >> 1; /* Skip down one chroma line */
+            yuv_src[1] += stride >> 1;
             yuv_src[2] += stride >> 1;
             out += width << 1;
         } while (--rows);
@@ -784,6 +1209,13 @@ static void lcd_powersave(void)
 {
     mutex_lock(&lcd_mutex);
     lcd_video_complete();
+#ifdef IPOD_NANO5G
+    if (lcd_fault || !lcd_ispowered || !lcd_info || !lcd_run_seq)
+    {
+        mutex_unlock(&lcd_mutex);
+        return;
+    }
+#endif
 
     /* Shutdown can follow automatic LCD sleep. Its clock is already
      * gated, so do not poll the controller or send another sleep sequence. */
@@ -793,11 +1225,18 @@ static void lcd_powersave(void)
         return;
     }
 
-    displaylcd_wait_dma();
+    if (!displaylcd_wait_dma())
+    {
+        mutex_unlock(&lcd_mutex);
+        return;
+    }
                                    // XXX: Do not change modes while data is being sent
     s5l_lcd_set_command_mode();
     lcd_run_seq(lcd_info->seq_sleep);
 
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+    n5video_invalidate();
+#endif
     lcd_target_enable_clocks(false);
 
     lcd_ispowered = false;
@@ -835,20 +1274,38 @@ void lcd_awake(void)
         return;
     }
 #endif
+#ifdef IPOD_NANO5G
+    if (lcd_fault || lcd_ispowered || !lcd_info || !lcd_run_seq)
+    {
+        mutex_unlock(&lcd_mutex);
+        return;
+    }
+#endif
 
     lcd_target_enable_clocks(true);
                                  // XXX: Do not change modes while data is being sent
     s5l_lcd_set_command_mode();
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+    lcd_fill_from_fb = true;
     lcd_run_seq(lcd_info->seq_awake);
-    lcd_ispowered = true;       // XXX: we have to put the lcd_ispowered before the lcd_update()
+    lcd_fill_from_fb = false;
+#else
+    lcd_run_seq(lcd_info->seq_awake);
+#endif
+#ifdef IPOD_NANO5G
+    lcd_ispowered = !lcd_fault;
+#else
+    lcd_ispowered = true;
+#endif
 
     lcd_update();               // XXX: update the display and wait for the update to finish before returning,
 
-    displaylcd_wait_dma();      //      we should really do sleep_out + lcd_update + display_on,
+    bool completed = displaylcd_wait_dma(); // sleep_out + update + display_on
                                 //      we can put a command in the sequence to do it
 
     mutex_unlock(&lcd_mutex);
-    send_event(LCD_EVENT_ACTIVATION, NULL);
+    if (completed && lcd_ispowered)
+        send_event(LCD_EVENT_ACTIVATION, NULL);
 }
 #endif
 
@@ -865,6 +1322,9 @@ void lcd_read_display_id(int mpuiface, uint8_t *lcd_id)
 /* LCD init */
 void lcd_init_device(void)
 {
+#ifdef IPOD_NANO5G
+    lcd_fault = false;
+#endif
     mutex_init(&lcd_mutex);
 
     lcd_target_enable_clocks(true);
@@ -875,9 +1335,35 @@ void lcd_init_device(void)
     s5l_lcd_write_config(LCD_MODE_S9);
     cg16_config(&CG16_LCD, false, CG16_SEL_PLL0, 16, 1, 0x0);
     LCD_PHTIME = 0x11;
+#elif defined(IPOD_NANO5G) && defined(BOOTLOADER)
+    /* LCD clock: PLL0 / 5 / 2 (CLKCON2 low half 0x1014), left running */
+    cg16_config(&CG16_LCD, true, CG16_SEL_PLL0, 5, 2, 0x0);
+    /* DFU leaves the LCD unconfigured. Bootstrap the controller directly,
+     * as the original nano 5G firmware does; waiting for idle before this
+     * first write can stall startup. Later mode changes still wait for idle. */
+    LCD_CON = LCD_MODE_S9;
+    /* LCD-IF +0x88 after LCD_CON, +0x7c after PHTIME */
+    *(volatile uint32_t *)(LCD_BASE + 0x88) = 0x01000000;
+    LCD_PHTIME = 0x11;
+    *(volatile uint32_t *)(LCD_BASE + 0x7c) = 0x00000201;
+#elif defined(IPOD_NANO5G)
+    /* The two LCD-IF words the iPod OS interface init writes
+     * (+0x88 then +0x7c); a bootloader that never wrote them leaves them at
+     * reset. On the nano 4G without them every CLCD stream slipped one
+     * pixel every two panel rows. */
+    *(volatile uint32_t *)(LCD_BASE + 0x88) = 0x01000000;
+    *(volatile uint32_t *)(LCD_BASE + 0x7c) = 0x00000201;
 #endif
 
     lcd_info = lcd_target_get_info();
+#ifdef IPOD_NANO5G
+    if (!lcd_info)
+    {
+        lcd_fault = true;
+        lcd_ispowered = false;
+        return;
+    }
+#endif
     lcd_type = lcd_info->lcd_type;
 
     /* select mode to send commands */
@@ -894,7 +1380,11 @@ void lcd_init_device(void)
             lcd_cmd_mode = LCD_MODE_S8;
         else
             lcd_cmd_mode = LCD_MODE_P8;
+#ifdef S5L_LCD_SEQ_FUNCTIONS
+        lcd_run_seq = s5l_lcd_run_seqfn;
+#else
         lcd_run_seq = s5l_lcd_run_seq8;
+#endif
     }
 
     /* select mode to send RGB565 data */
@@ -908,11 +1398,17 @@ void lcd_init_device(void)
     s5l_lcd_set_command_mode();
 
     /* Configure DMA channel */                             // TODO: this right after mutex_init()
+#if !defined(IPOD_NANO5G) || !defined(BOOTLOADER)
     dmac_ch_init(&lcd_dma_ch, &lcd_dma_ch_cfg);
+#endif
 
 #ifdef BOOTLOADER
     lcd_run_seq(lcd_info->seq_init);
 #endif
 
+#ifdef IPOD_NANO5G
+    lcd_ispowered = !lcd_fault;
+#else
     lcd_ispowered = true;
+#endif
 }

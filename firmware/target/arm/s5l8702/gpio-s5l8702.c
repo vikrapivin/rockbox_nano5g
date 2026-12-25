@@ -46,6 +46,14 @@ static uint32_t gpio_data[] =
     0xFF333E33, 0xE0FEE200, 0x2222222E, 0x22222222,
     0xEEEEEEE2, 0xEEE0EEEE, 0x2EEEEEEE, 0xEEEE0222,
     0xEEEEE00E, 0xEEEEEEEE, 0xEEEEEEEE,
+#elif defined(IPOD_NANO5G)
+    /* eighteen ports; one nibble per pin: 0 input, 2/3 peripheral
+     * function, e/f output low/high */
+    0xEE02EEEE, 0xE0EE22EE, 0x2EEEEEEE, 0x33333332,
+    0xEE333E33, 0xEEEEE2EE, 0x2222222E, 0x22222222,
+    0x0FEE33E2, 0xFEE2E220, 0x2EE0E0E0, 0xEEEE0222,
+    0xEEEEE332, 0xEEEEEEEE, 0x220EEEEE, 0xEEEEEEEE,
+    0xEE2EEFEE, 0xEEEEEEEE,
 #endif
 };
 
@@ -60,6 +68,13 @@ void INIT_ATTR gpio_preinit(void)
     PUNB(0) = 0x20;
     PUNC(1) = 0x40;
     GPIOUNK388 = (GPIOUNK388 & ~3) | 1;
+#elif defined(IPOD_NANO5G)
+    PUNB(0) = 0x20;
+    PUNC(1) = 0x40;
+    PUNB(8) = 0x80;
+    PUNC(10) = 0x20;
+    GPIOUNK380 = 0x155195;  /* pad configuration */
+    GPIOUNK384 = 0x555;
 #endif
 }
 
@@ -142,6 +157,17 @@ void INIT_ATTR eint_init(void)
     }        
 }
 
+#if CONFIG_CPU == S5L8730 /* VIC source per EIC group, see EIC_IRQ() */
+static void eint_vic_enable(int group, bool on)
+{
+    int irq = EIC_IRQ(group);
+    if (on)
+        VICINTENABLE(irq >> 5) = 1 << (irq & 0x1f);
+    else
+        VICINTENCLEAR(irq >> 5) = 1 << (irq & 0x1f);
+}
+#endif
+
 void eint_register(struct eic_handler *h)
 {
     int i;
@@ -152,6 +178,19 @@ void eint_register(struct eic_handler *h)
             int group = EIC_GROUP(h->gpio_n);
             int index = EIC_INDEX(h->gpio_n);
 
+#if CONFIG_CPU == S5L8730
+            /* other EIC to VIC mapping; a handler registered again may
+             * change type and level */
+            uint32_t bit = 1 << index;
+            EIC_INTTYPE(group) = (EIC_INTTYPE(group) & ~bit) |
+                                 (h->type ? bit : 0);
+            EIC_INTLEVEL(group) = (EIC_INTLEVEL(group) & ~bit) |
+                                  (h->level ? bit : 0);
+            EIC_INTSTAT(group) = bit; /* clear */
+            EIC_INTEN(group) |= bit; /* enable */
+
+            eint_vic_enable(group, true);
+#else
             EIC_INTTYPE(group) |= (h->type << index);
             EIC_INTLEVEL(group) |= (h->level << index);
             EIC_INTSTAT(group) = (1 << index); /* clear */
@@ -163,6 +202,7 @@ void eint_register(struct eic_handler *h)
             /* XXX: valid only for gpio_n = 0..127 (IRQ_EXT0..IRQ_EXT3) */
             VIC0INTENABLE = 1 << (IRQ_EXT0 + (h->gpio_n >> 5));
 #endif
+#endif /* S5L8730 */
 
             l_handlers[i] = h;
             break;
@@ -188,7 +228,9 @@ void eint_unregister(struct eic_handler *h)
 
             /* XXX: valid only for gpio_n = 0..127 (IRQ_EXT0..IRQ_EXT3) */
             if (EIC_INTEN(group) == 0)
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8730 /* other EIC to VIC mapping */
+                eint_vic_enable(group, false);
+#elif CONFIG_CPU == S5L8720
                 VICINTENCLEAR(EIC_IRQ(group) >> 5) =
                     1 << (EIC_IRQ(group) & 0x1f);
 #else
@@ -220,10 +262,17 @@ static void ICODE_ATTR eint_handler(int group)
         uint32_t bit = 1 << EIC_INDEX(h->gpio_n);
 
         if (ints & bit) {
+#if CONFIG_CPU == S5L8730
+            /* Acknowledge the latch. A level interrupt latches again
+               while its source still holds the line active, so the
+               handler must clear or mask the source */
+            EIC_INTSTAT(group) = bit;
+#else
             /* Clear INTTYPE_EDGE interrupt, to clear INTTYPE_LEVEL
                interrupts the source (line level) must be "cleared" */
             if (h->type == EIC_INTTYPE_EDGE)
                 EIC_INTSTAT(group) = bit; /* clear */
+#endif
 
             if (h->autoflip)
                 EIC_INTLEVEL(group) ^= bit; /* swap level */
@@ -254,7 +303,7 @@ void ICODE_ATTR INT_EXT3(void)
     eint_handler(3);
 }
 
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730 /* groups 1 and 2 are used there */
 void ICODE_ATTR INT_EXT4(void)
 {
     eint_handler(2);

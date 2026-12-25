@@ -35,6 +35,10 @@ void audio_input_mux(int source, unsigned flags)
     (void)flags;
     /* Prevent pops from unneeded switching */
     static int last_source = AUDIO_SRC_PLAYBACK;
+#ifdef IPOD_NANO5G
+    static bool last_builtin;
+    bool builtin = (flags & SRCF_BUILTIN_MIC) != 0;
+#endif
 
     switch (source)
     {
@@ -52,8 +56,15 @@ void audio_input_mux(int source, unsigned flags)
 
 #ifdef HAVE_MIC_REC
         case AUDIO_SRC_MIC:             /* recording only */
-            if (source != last_source)
+            if (source != last_source
+#ifdef IPOD_NANO5G
+                || builtin != last_builtin
+#endif
+                )
             {
+#ifdef IPOD_NANO5G
+                audiohw_select_builtin_mic(builtin);
+#endif
                 audiohw_set_monitor(false);
                 audiohw_enable_recording(true);  /* source mic */
             }
@@ -72,5 +83,8 @@ void audio_input_mux(int source, unsigned flags)
     } /* end switch */
 
     last_source = source;
+#ifdef IPOD_NANO5G
+    last_builtin = builtin;
+#endif
 } /* audio_input_mux */
 #endif /* INPUT_SRC_CAPS != 0 */

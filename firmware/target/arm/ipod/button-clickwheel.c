@@ -41,12 +41,15 @@
 #ifdef IPOD_NANO2G
 #include "pmu-target.h"
 #endif
-#if defined(IPOD_6G) || defined(IPOD_NANO3G) || defined(IPOD_NANO4G)
+#if defined(IPOD_6G) || defined(IPOD_NANO3G) || defined(IPOD_NANO4G) || defined(IPOD_NANO5G)
 #include "pmu-target.h"
 #include "clocking-s5l8702.h"
 #endif
 #ifdef HAVE_MIKEY_REMOTE
 #include "mikey-target.h"    /* inline earphone remote */
+#endif
+#ifdef IPOD_NANO5G
+#include "wheel-nano5g.h"    /* controller sequences of the iPod OS */
 #endif
 
 #define WHEEL_FAST_OFF_TIMEOUT   250000 /* timeout for acceleration = 250ms */
@@ -55,7 +58,7 @@
 
 #ifdef CPU_PP
 #define CLICKWHEEL_DATA   (*(volatile unsigned long*)(0x7000c140))
-#elif CONFIG_CPU==S5L8701 || CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#elif CONFIG_CPU==S5L8701 || CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720 || CONFIG_CPU==S5L8730
 #define CLICKWHEEL_DATA   WHEELRX
 #else
 #error CPU architecture not supported!
@@ -89,7 +92,7 @@ static int int_btn = BUTTON_NONE;
     static bool send_events = true;
 #endif
 
-#if CONFIG_CPU==S5L8701 || CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#if CONFIG_CPU==S5L8701 || CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720 || CONFIG_CPU==S5L8730
 static struct semaphore button_init_wakeup;
 #endif
 
@@ -107,17 +110,13 @@ static void opto_i2c_init(void)
 }
 #endif
 
-static inline int ipod_4g_button_read(void)
+/* Decode one packet of the wheel controller */
+static int ipod_4g_button_decode(unsigned status)
 {
     int whl = -1;
     int btn = BUTTON_NONE;
 
-#ifdef CPU_PP    
-    if ((inl(0x7000c104) & 0x04000000) != 0) 
     {
-#endif
-        unsigned status = CLICKWHEEL_DATA;
-
         if ((status & 0x800000ff) == 0x8000001a) 
         {
             if (status & 0x00000100)
@@ -190,8 +189,16 @@ static inline int ipod_4g_button_read(void)
                         /* add the current wheel_delta */
                         accumulated_wheel_delta += wheel_delta;
 
+#ifdef IPOD_NANO5G
+                        /* Closely spaced packets can overflow the intermediate
+                         * signed 32-bit product before the velocity clamp. */
+                        uint64_t speed = v ? (uint64_t)1000000 * wheel_delta * 360 /
+                                            ((uint64_t)v * WHEELCLICKS_PER_ROTATION) : 0;
+                        v = speed > 0xffffff ? 0xffffff : (long)speed;
+#else
                         v = v ? (1000000 * wheel_delta) / v : 0;  /* clicks/sec = 1000000 * clicks/usec */
                         v = (v * 360) / WHEELCLICKS_PER_ROTATION; /* conversion to degree/sec */
+#endif
                         v = (v<0) ? -v : v;                       /* undo signedness */
             
                         /* some velocity filtering to smooth things out */
@@ -300,7 +307,7 @@ static inline int ipod_4g_button_read(void)
             outl(inl(0x7000c100) | 0x60000000, 0x7000c100);
         }
 #endif
-#if CONFIG_CPU==S5L8701 || CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#if CONFIG_CPU==S5L8701 || CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720 || CONFIG_CPU==S5L8730
         else if ((status & 0x8000FFFF) == 0x8000023A)
         {
             if (status & 0x00010000)
@@ -316,10 +323,7 @@ static inline int ipod_4g_button_read(void)
             semaphore_release(&button_init_wakeup);
         }
 #endif
-
-#ifdef CPU_PP    
     }
-#endif
 
 #ifdef HAVE_WHEEL_POSITION
     /* Save the new absolute wheel position */
@@ -327,6 +331,120 @@ static inline int ipod_4g_button_read(void)
 #endif
     return btn;
 }
+
+#ifndef IPOD_NANO5G
+static inline int ipod_4g_button_read(void)
+{
+#ifdef CPU_PP
+    if ((inl(0x7000c104) & 0x04000000) == 0)
+    {
+#ifdef HAVE_WHEEL_POSITION
+        wheel_position = -1;
+#endif
+        return BUTTON_NONE;
+    }
+#endif
+    return ipod_4g_button_decode(CLICKWHEEL_DATA);
+}
+#else
+static volatile bool nano5g_recovering;
+static struct semaphore nano5g_resume_wakeup;
+static long nano5g_resume_stack[DEFAULT_STACK_SIZE / sizeof(long)];
+
+static void nano5g_resume_thread(void)
+{
+    for (;;) {
+        semaphore_wait(&nano5g_resume_wakeup, TIMEOUT_BLOCK);
+        if (!button_hold()) {
+            uint32_t reply = wheel_nano5g_resync();
+            int flags = disable_irq_save();
+            /* The user may have locked again while the query was running. */
+            if (button_hold()) {
+                wheel_nano5g_hold(true);
+                int_btn = BUTTON_NONE;
+            } else {
+                int_btn = reply ? ipod_4g_button_decode(reply) : BUTTON_NONE;
+                wheel_nano5g_enable_events();
+            }
+            nano5g_recovering = false;
+            restore_irq(flags);
+        } else {
+            nano5g_recovering = false;
+        }
+    }
+}
+
+static int nano5g_last_position = -1;
+static unsigned nano5g_contacts;
+static uint32_t nano5g_last_packet;
+
+static void nano5g_reset_motion(void)
+{
+    old_wheel_value = -1;
+    wheel_is_touched = false;
+    wheel_velocity = 0;
+    accumulated_wheel_delta = 0;
+    wheel_repeat = BUTTON_NONE;
+}
+
+static unsigned nano5g_distance(int a, int b)
+{
+    unsigned distance = abs(a - b);
+    return MIN(distance, WHEELCLICKS_PER_ROTATION - distance);
+}
+
+/* Preserve the nearest contact when two-finger packet slots change order.
+ * A new contact, lift, invalid coordinate or discontinuity starts a new
+ * gesture; it must not turn a distant touch into accelerated scrolling. */
+static unsigned nano5g_normalize(const struct wheel_nano5g_packet *p)
+{
+    unsigned contacts = p->kind == WHEEL_NANO5G_TWOFINGER ? 2 : 1;
+    int position = p->position;
+    uint32_t now = USEC_TIMER;
+    if (!p->touched || p->position >= WHEELCLICKS_PER_ROTATION ||
+        (contacts == 2 && p->position2 >= WHEELCLICKS_PER_ROTATION))
+        contacts = 0;
+    /* Wheel motion between a press and its release replaces the action
+     * layer's prerequisite button. This affects Menu and playback keys as
+     * well as Select. Start a fresh gesture after the release is debounced.
+     * Plugins that disable scroll events use absolute wheel position for
+     * independent controls (e.g. Rockboy's direction pad plus A/B buttons). */
+    if (send_events &&
+        (p->buttons || ((int_btn | button_status()) & BUTTON_MAIN)))
+        contacts = 0;
+    if (contacts == 2 && nano5g_last_position >= 0 &&
+        nano5g_distance(p->position2, nano5g_last_position) <
+        nano5g_distance(position, nano5g_last_position))
+        position = p->position2;
+    if (!contacts || contacts != nano5g_contacts || nano5g_last_position < 0 ||
+        nano5g_distance(position, nano5g_last_position) > WHEELCLICKS_PER_ROTATION / 4 ||
+        (uint32_t)(now - nano5g_last_packet) > WHEEL_UNTOUCH_TIMEOUT)
+        nano5g_reset_motion();
+    nano5g_contacts = contacts;
+    nano5g_last_position = contacts ? position : -1;
+    nano5g_last_packet = now;
+    return 0x8000001a | p->buttons << 8 |
+           (contacts ? 0x40000000 | (unsigned)position << 16 : 0);
+}
+
+/* Decode one received word into int_btn, but only if it is a wheel packet:
+ * a word that is not one (the register read when no packet is behind it)
+ * must not clear the button state. */
+static bool nano5g_take(uint32_t data)
+{
+    if (nano5g_recovering || button_hold())
+    {
+        int_btn = BUTTON_NONE;
+        return false;
+    }
+    struct wheel_nano5g_packet p;
+    int kind = wheel_nano5g_decode(data, &p);
+    if (kind != WHEEL_NANO5G_STATE && kind != WHEEL_NANO5G_TWOFINGER)
+        return false;
+    int_btn = ipod_4g_button_decode(nano5g_normalize(&p));
+    return true;
+}
+#endif
 
 #ifdef HAVE_WHEEL_POSITION
 int wheel_status(void)
@@ -388,6 +506,28 @@ bool headphones_inserted(void)
 #else
 void INT_WHEEL(void)
 {
+#ifdef IPOD_NANO5G
+    if (nano5g_recovering)
+        return; /* the thread owns the polled receive flags */
+    /* As the iPod OS ISR: if WHEEL0C bit 0 is set, WHEELRX is
+     * read ONCE, then the flags are cleared with 7. The OS never reads
+     * WHEELRX twice per interrupt and never loops on WHEEL0C bit 0. On the
+     * device that bit does not drop on the read (a drain loop hung at boot)
+     * and further reads return words that are not packets (decoding them
+     * cleared the button state: a dead wheel). So: one read, decoded only
+     * if it is a packet. The read waits up to 300 us for the data-ready bit
+     * when only the flag is up: the OS's polled exchange shows
+     * the flag can precede the data. */
+    uint32_t data, start = USEC_TIMER;
+    do {
+        if (wheel_nano5g_receive(&data))
+        {
+            nano5g_take(data);
+            break;
+        }
+    } while ((WHEELINT & 1) && (uint32_t)(USEC_TIMER - start) < 300);
+    wheel_nano5g_ack();
+#else
     int clickwheel_events = WHEELINT;
 
     /* Clear interrupts */
@@ -396,6 +536,7 @@ void INT_WHEEL(void)
     if (clickwheel_events & 1) WHEELINT = 1;
 
     int_btn = ipod_4g_button_read();
+#endif
 }
 
 static void s5l_clickwheel_init(void)
@@ -412,7 +553,15 @@ static void s5l_clickwheel_init(void)
     WHEELTX = 0x8000023A;
     WHEEL04 |= 1;
     PDAT10 &= ~2;
-#elif CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#elif CONFIG_CPU == S5L8730
+    /* pins, clock and register sequence of the iPod OS, then its polled
+     * button query before the receive interrupt is relied upon */
+    uint32_t reply;
+    wheel_nano5g_init();
+    reply = wheel_nano5g_query();
+    if (reply)
+        int_btn = ipod_4g_button_decode(reply);
+#elif CONFIG_CPU==S5L8702 || CONFIG_CPU == S5L8720
     clockgate_enable(CLOCKGATE_CWHEEL, true);
     PCON14 = (PCON14 & ~0x00ffff00) | 0x00222200;
     WHEEL00 = 0; /* stop s5l8702 controller */
@@ -442,6 +591,12 @@ void button_restart_wheel(void)
 void button_init_device(void)
 {
     semaphore_init(&button_init_wakeup, 1, 0);
+#ifdef IPOD_NANO5G
+    semaphore_init(&nano5g_resume_wakeup, 1, 0);
+    create_thread(nano5g_resume_thread, nano5g_resume_stack,
+                  sizeof(nano5g_resume_stack), 0, "wheel resume"
+                  IF_PRIO(, PRIORITY_SYSTEM) IF_COP(, CPU));
+#endif
 #if CONFIG_CPU==S5L8701
     INTMSK |= (1<<26);
 #endif
@@ -460,16 +615,17 @@ bool button_hold(void)
         PCON15 = PCON15 & ~0xffff0000;
     else PCON15 = (PCON15 & ~0xffff0000) | 0x22220000;
     return value;
-#elif CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#elif CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720 || CONFIG_CPU==S5L8730
     return pmu_holdswitch_locked();
 #endif
 }
 
+#ifndef IPOD_NANO5G /* jack controller is polled in cscodec-nano5g.c */
 bool headphones_inserted(void)
 {
 #if CONFIG_CPU==S5L8701
     return ((PDAT14 & (1 << 5)) != 0);
-#elif CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#elif CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720 || CONFIG_CPU==S5L8730
 #ifdef IPOD_NANO3G
     /* GPIO 7.0, high with headphones in (measured) */
     return (PDAT(7) & (1 << 0)) != 0;
@@ -481,6 +637,7 @@ bool headphones_inserted(void)
 #endif
 #endif
 }
+#endif
 #endif
 
 /*
@@ -517,7 +674,19 @@ int button_read_device(void)
             WHEEL00 = 0;
             WHEEL10 = 0;
             PWRCONEXT |= 1;
-#elif CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#elif CONFIG_CPU == S5L8730
+            /* the iPod OS only parks two of the wheel lines;
+             * the controller keeps running */
+            wheel_nano5g_quiesce();
+            wheel_nano5g_hold(true);
+            int_btn = BUTTON_NONE;
+            nano5g_reset_motion();
+            nano5g_last_position = -1;
+            nano5g_contacts = 0;
+#ifdef HAVE_WHEEL_POSITION
+            wheel_position = -1;
+#endif
+#elif CONFIG_CPU==S5L8702 || CONFIG_CPU == S5L8720
             WHEEL00 = 0;
             PCON14 = (PCON14 & ~0x00ffff00) | 0x000e0e00;
             clockgate_enable(CLOCKGATE_CWHEEL, false);
@@ -532,14 +701,38 @@ int button_read_device(void)
 #elif CONFIG_CPU==S5L8701
             /*pmu_ldo_power_on(1);*/ /* enable clickwheel power supply */
             s5l_clickwheel_init();
-#elif CONFIG_CPU==S5L8702 || CONFIG_CPU==S5L8720
+#elif CONFIG_CPU == S5L8730
+            /* Recover asynchronously: a pin-only restore can leave the
+             * wheel's receive state stalled after hold. */
+            nano5g_recovering = true;
+            int_btn = BUTTON_NONE;
+            wheel_nano5g_quiesce();
+            semaphore_release(&nano5g_resume_wakeup);
+#elif CONFIG_CPU==S5L8702 || CONFIG_CPU == S5L8720
             s5l_clickwheel_init();
 #endif
         }
     }
 
+#ifdef IPOD_NANO5G
+    /* Tick-side safety net: data that landed after the interrupt had
+     * acknowledged (flag before data) would otherwise be seen one event
+     * late. One read, decoded only if it is a packet, no acknowledge (that
+     * could clear a flag the interrupt has not served yet), and nothing
+     * while a flag is pending: the interrupt is about to run. */
+    {
+        uint32_t data;
+        if (!nano5g_recovering && !hold_button &&
+            !(WHEELINT & 1) && wheel_nano5g_receive(&data))
+            nano5g_take(data);
+    }
+#endif
     /* The int_btn variable is set in the button interrupt handler */
+#ifdef IPOD_NANO5G
+    int btn = hold_button ? BUTTON_NONE : int_btn;
+#else
     int btn = int_btn;
+#endif
 #ifdef IPOD_ACCESSORY_PROTOCOL
     btn |= remote_control_rx();
 #endif

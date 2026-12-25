@@ -41,6 +41,18 @@
  * everything until nand_set_writable(true), and block 0 of every bank
  * always: it holds the BootROM image and the Apple backup, which only the
  * bootloader's armed boot path writes.
+ *
+ * The iPod Nano 5G (S5L8730) has the same controller and builds this file.
+ * Where the two models differ the code is under IPOD_NANO4G or
+ * IPOD_NANO5G:
+ *  - the rows of the part table (4 KiB pages on the 4G, 4 or 8 KiB and
+ *    two-die parts on the 5G);
+ *  - the bus timing: fixed on the 4G, from Apple's population table on
+ *    the 5G;
+ *  - the word that starts the sequencer and the write-enable pin, which
+ *    the 5G needs for programs and erases and sets only in a build that
+ *    writes (NAND_WRITES);
+ *  - where the disk offered to Rockbox lies on the FTL disk.
  */
 
 #include "config.h"
@@ -56,8 +68,21 @@
 #ifndef BOOTLOADER
 #include "powermgmt.h"
 #endif
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+#include "fwpart-target.h"
+#endif
 #include <cpucache-arm.h>
 #include <string.h>
+
+/* 1 in a build that programs and erases: the firmware with NAND_FTL_WRITE,
+ * a bootloader with NAND_BL_FTL_WRITE, and every nano 4G build, whose
+ * programs and erases need no set-up. Otherwise the write calls refuse. */
+#if defined(IPOD_NANO4G) || defined(NAND_BL_FTL_WRITE) \
+    || (defined(NAND_FTL_WRITE) && !defined(BOOTLOADER))
+#define NAND_WRITES 1
+#else
+#define NAND_WRITES 0
+#endif
 
 #define NAND_CMD_READ           0x00
 #define NAND_CMD_READ2          0x30
@@ -89,11 +114,26 @@ struct nand_chip_info
     unsigned int userblocks;
     unsigned int vflspares;
     bool twoplane;
+#ifdef IPOD_NANO5G
+    uint32_t vendortype;        /* vendor layout it is formatted with */
+#endif
 };
 
 static struct nand_chip_info nand_chip_decoded;
 static const struct nand_chip_info *nand_chip;
 static unsigned int nand_pagesize = 4096;
+/* FMC_CTRL0 timing fields of the FMSS reads and of programs and erases */
+#if defined(IPOD_NANO4G)
+/* Fixed */
+#define NAND_READ_TIMING    ((NAND_TUNK1 << 16) | (NAND_TWP << 12))
+#define NAND_WRITE_TIMING   0x00077000
+#elif defined(IPOD_NANO5G)
+/* Those of the population, which nand_set_timing() computes */
+static uint32_t nand_read_timing;
+static uint32_t nand_write_timing;
+#define NAND_READ_TIMING    nand_read_timing
+#define NAND_WRITE_TIMING   nand_write_timing
+#endif
 static unsigned int nand_banks;
 static uint32_t nand_id;
 static bool nand_ready = false;
@@ -115,6 +155,9 @@ static void nand_fill_geo(void)
     nand_geo.userblocks = nand_chip->userblocks;
     nand_geo.vflspares = nand_chip->vflspares;
     nand_geo.twoplane = nand_chip->twoplane;
+#ifdef IPOD_NANO5G
+    nand_geo.vendortype = nand_chip->vendortype;
+#endif
 }
 
 /* The chip row of page (block * pagesperblock + page in the block). On a
@@ -265,15 +308,21 @@ static int nand_identify(uint32_t *id)
 
 /* The parts of Apple's chip table for the model, by their first four READ ID
  * bytes (little endian): blocks per chip enable (of both dies on a part
- * with two), page size, spare size and dies per chip enable. The spare
- * size is not in the ID. */
+ * with two), page size, spare size, dies per chip enable, and on the nano
+ * 5G the vendor layout (vendor type) Apple formats the part with. The spare
+ * size is not in the ID, and the nano 5G's page sizes and block counts do
+ * not follow the JEDEC ID encoding either. */
 static const struct nand_part
 {
     uint32_t id;
     uint16_t blocks, pagesize, spare;
     uint8_t dies;
+#ifdef IPOD_NANO5G
+    uint32_t layout;
+#endif
 } nand_parts[] =
 {
+#if defined(IPOD_NANO4G)
     /* The nano 4G's table has no die count: every block count is a power
      * of two, which one die addresses. */
     { 0xb614d5ec, 4096, 4096, 128, 1 },     /* ec d5 14 b6 */
@@ -287,6 +336,28 @@ static const struct nand_part
     { 0x3e94d52c, 4096, 4096, 218, 1 },     /* 2c d5 94 3e */
     { 0x3ed5d72c, 8192, 4096, 218, 1 },     /* 2c d7 d5 3e */
     { 0x3e94d72c, 8192, 4096, 218, 1 },     /* 2c d7 94 3e */
+#elif defined(IPOD_NANO5G)
+    /* The nano 5G: the layout is 0 for the parts Apple lists no
+     * population for. */
+    { 0x7294d7ec, 4152, 8192, 436, 1, 0x00100014 },     /* ec d7 94 72 */
+    { 0x29d5d7ec, 8192, 4096, 218, 2, 0x00100014 },     /* ec d7 d5 29 */
+    { 0x2994d5ec, 4096, 4096, 218, 1, 0x00100014 },     /* ec d5 94 29 */
+    { 0xb614d5ec, 4096, 4096, 128, 1, 0x00100014 },     /* ec d5 14 b6 */
+    { 0xb655d7ec, 8192, 4096, 128, 2, 0x00010001 },     /* ec d7 55 b6 */
+    { 0xb614d5ad, 4096, 4096, 128, 1, 0 },              /* ad d5 14 b6 */
+    { 0xb655d7ad, 8192, 4096, 128, 2, 0 },              /* ad d7 55 b6 */
+    { 0x2594d7ad, 8192, 4096, 224, 1, 0x00100014 },     /* ad d7 94 25 */
+    { 0xba94d598, 4096, 4096, 218, 1, 0 },              /* 98 d5 94 ba */
+    { 0xba95d798, 8192, 4096, 218, 2, 0 },              /* 98 d7 95 ba */
+    { 0x3294d798, 4148, 8192, 376, 1, 0x00150011 },     /* 98 d7 94 32 */
+    { 0x3295de98, 8296, 8192, 376, 2, 0x00150011 },     /* 98 de 95 32 */
+    { 0x3294e798, 4100, 8192, 448, 1, 0x00150011 },     /* 98 e7 94 32 */
+    { 0x3e94d589, 4096, 4096, 218, 1, 0 },              /* 89 d5 94 3e */
+    { 0x3ed5d789, 8192, 4096, 218, 2, 0 },              /* 89 d7 d5 3e */
+    { 0x3e94d52c, 4096, 4096, 218, 1, 0 },              /* 2c d5 94 3e */
+    { 0x3ed5d72c, 8192, 4096, 218, 2, 0 },              /* 2c d7 d5 3e */
+    { 0x3e94d72c, 8192, 4096, 218, 1, 0x00120014 },     /* 2c d7 94 3e */
+#endif
 };
 
 static int nand_find_part(uint32_t id, struct nand_chip_info *out)
@@ -305,12 +376,111 @@ static int nand_find_part(uint32_t id, struct nand_chip_info *out)
     out->pagesize = nand_parts[i].pagesize;
     out->spare = nand_parts[i].spare;
     out->dies = nand_parts[i].dies;
+#ifdef IPOD_NANO5G
+    out->vendortype = nand_parts[i].layout;
+#endif
     out->planes = 2;
     out->vflspares = 16;
     out->userblocks = out->blocks - out->planes * (out->vflspares + 23);
     out->twoplane = true;
     return 0;
 }
+
+/* The bus timing of the FMSS reads and of programs and erases */
+#if defined(IPOD_NANO4G)
+/* Fixed timings */
+static inline int nand_set_timing(void)
+{
+    return 0;
+}
+#elif defined(IPOD_NANO5G)
+/* The populations the nano 5G firmware drives: one part on the first two
+ * or four chip enables, with the bus timing of the population in ns: [0..2]
+ * write cycle, [3..5] read cycle, [6..7] read data valid and output
+ * disable */
+static const struct nand_population
+{
+    uint32_t id;
+    uint8_t chips;
+    uint8_t timing[8];
+} nand_populations[] =
+{
+    { 0x7294d7ec, 2, { 30, 15, 10, 30, 15, 10, 25, 15 } },
+    { 0x7294d7ec, 4, { 30, 15, 10, 30, 15, 10, 25, 15 } },
+    { 0x29d5d7ec, 4, { 30, 15, 10, 30, 15, 10, 20, 15 } },
+    { 0x2994d5ec, 4, { 30, 15, 10, 30, 15, 10, 20, 15 } },
+    { 0xb614d5ec, 4, { 25, 12, 10, 25, 12, 10, 20, 15 } },
+    { 0xb655d7ec, 4, { 45, 25, 15, 50, 25, 15, 30, 15 } },
+    { 0x2594d7ad, 2, { 25, 12, 10, 25, 12, 10, 20, 15 } },
+    { 0x2594d7ad, 4, { 25, 12, 10, 25, 12, 10, 20, 15 } },
+    { 0x3294d798, 2, { 25, 12, 10, 25, 12, 10, 20, 25 } },
+    { 0x3294d798, 4, { 25, 12, 10, 25, 12, 10, 20, 25 } },
+    { 0x3295de98, 4, { 25, 12, 10, 25, 12, 10, 20, 25 } },
+    { 0x3294e798, 2, { 25, 12, 10, 25, 12, 10, 20, 25 } },
+    { 0x3294e798, 4, { 25, 12, 10, 25, 12, 10, 20, 25 } },
+    { 0x3e94d72c, 2, { 20, 10,  7, 20, 10,  7, 16, 15 } },
+};
+
+/* The FMC runs from HCLK, 137 MHz on the nano 5G (PLL0 274.67 MHz, which
+ * the first-stage loader sets and Rockbox keeps). A slower clock only makes
+ * the timings longer. */
+#define NAND_BUS_MHZ        137
+
+/* Clocks of period ns_clk needed for x ns, minus one, at least 0 */
+static unsigned int nand_clocks_minus1(unsigned int x, unsigned int ns_clk)
+{
+    unsigned int c = (x + ns_clk - 1) / ns_clk;
+
+    return c ? c - 1 : 0;
+}
+
+/* The FMC_CTRL0 timing fields of a population as the nano 5G firmware
+ * computes them from its ns values: setup clocks in 18:16, hold clocks in
+ * 14:12 and for reads the data-valid (EDO) clocks in 30:28, each at most 7.
+ * Returns -1 if a value does not fit. */
+static int nand_calc_timing(const uint8_t *t, uint32_t *rd, uint32_t *wr)
+{
+    unsigned int ns = 1000 / NAND_BUS_MHZ;
+    unsigned int setup = nand_clocks_minus1(t[4] + 4, ns);
+    unsigned int valid = ns * (setup + 1);
+    unsigned int need = MAX((unsigned int)t[6] + 6, (unsigned int)t[3]);
+    unsigned int d = need > valid ? need - valid : valid - need;
+    unsigned int hold, edo, x, edge, gap;
+
+    if (d < (unsigned int)t[5] + 4)
+        d = t[5] + 4;
+    hold = nand_clocks_minus1(d, ns);
+    x = valid < (unsigned int)t[6] + 6 ? t[6] + 6 - valid : valid - t[6] - 6;
+    edo = (x + ns - 1) / ns;
+    if (edo > hold + 1 || edo * ns >= (unsigned int)t[7] + 6
+        || setup > 7 || hold > 7 || edo > 7)
+        return -1;
+    *rd = (setup << 16) | (hold << 12) | (edo << 28);
+
+    setup = nand_clocks_minus1(t[1] + 4, ns);
+    edge = ns * setup;
+    gap = edge < t[0] ? t[0] - edge : edge - t[0];
+    hold = nand_clocks_minus1(MAX(gap, (unsigned int)t[2] + 4), ns);
+    if (setup > 7 || hold > 7)
+        return -1;
+    *wr = (setup << 16) | (hold << 12);
+    return 0;
+}
+
+/* Timing of the detected population, -1 for one the firmware does not
+ * drive */
+static int nand_set_timing(void)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAYLEN(nand_populations); i++)
+        if (nand_populations[i].id == nand_id
+            && nand_populations[i].chips == nand_banks)
+            return nand_calc_timing(nand_populations[i].timing,
+                                    &nand_read_timing, &nand_write_timing);
+    return -1;
+}
+#endif
 
 /* JEDEC extended ID: page = 1024 << (id[3] & 3), erase = 64 KiB << ((id[3] >> 4) & 3).
  * id is the first four ID bytes, little endian, as READ ID returns them. */
@@ -348,6 +518,9 @@ static int nand_decode(uint32_t id, struct nand_chip_info *out)
     out->pagesize = pagesize;
     out->spare = 0;
     out->dies = 1;
+#ifdef IPOD_NANO5G
+    out->vendortype = 0;
+#endif
     out->planes = 2;
     /* 23 spare superblocks, same allowance the Nano 3G VFL uses, plus a
      * small remap pool the context can replace once it is loaded. */
@@ -506,6 +679,33 @@ int nand_read_raw(uint32_t bank, uint32_t page, void *buf, unsigned int len)
 #define FMISS_REG(off) (*(volatile uint32_t *)(FMC_BASE + (off)))
 #define FMISS_RAM_ALIAS(p) ((uint32_t)(intptr_t)(p) | 0x80000000)
 
+/* The word that starts the sequencer (FMSS control register, 0xc00). Its
+ * fields, as measured on the nano 4G:
+ *   bit 0      start the program at instruction 0
+ *   bit 2      timeout enable: a wait that is not met ends in a fault
+ *   bits 7:4   timeout step n: 2^(n + 3) engine cycles, and the same step
+ *              (about 493 us) for every n from 11 up
+ *   bits 15:8  timeout count: the fault comes after count + 1 steps
+ * Apple's bootloaders write 0xffb5: n = 11 and count 255, about 127 ms. */
+#define FMISS_START_RUN         (1 << 0)
+#define FMISS_START_TIMEOUT     (1 << 2)
+#define FMISS_START_STEP(n)     ((n) << 4)
+#define FMISS_START_COUNT(c)    ((c) << 8)
+#define FMISS_START_BOOT        (FMISS_START_RUN | FMISS_START_TIMEOUT \
+                                 | FMISS_START_STEP(11) \
+                                 | FMISS_START_COUNT(255))
+#if defined(IPOD_NANO4G) || !NAND_WRITES
+#define FMISS_START             FMISS_START_BOOT
+#else
+/* Apple's firmware that writes also sets bit 6, the 4 of the step field
+ * (n = 15, 0xfff5), on both models. On the nano 4G that changes nothing,
+ * n being past 11 either way. The nano 5G ignores every program and erase
+ * started without it (status e0 at once). What the larger n
+ * does on the S5L8730 has not been measured. A nano 5G build that does not
+ * write starts the sequencer as Apple's bootloaders do. */
+#define FMISS_START             (FMISS_START_BOOT | FMISS_START_STEP(4))
+#endif
+
 #define FMISS_POLL_SPINS    100000000
 #define FMISS_WRITE_BYTES   0x600
 
@@ -639,7 +839,7 @@ static int nand_fmiss_run(const void *program, size_t len)
             return -2;
         }
     FMISS_REG(0x0c60) = 0;
-    FMISS_REG(0x0c00) = 0xffb5;
+    FMISS_REG(0x0c00) = FMISS_START;
     for (spins = FMISS_POLL_SPINS; !(FMISS_REG(0x0c0c) & 1); )
     {
 #if defined(IPOD_NANO4G) && !defined(BOOTLOADER)
@@ -668,8 +868,6 @@ static bool nand_fmiss_target_ok(uint32_t bank, uint32_t block)
 
 /* The FMISS calls below return 0, the nand_fmiss_run() error, or -10 when
  * the program ran and the chip or the result check refused the operation */
-
-#define NAND_WRITE_TIMING   0x00077000
 
 /* fmss/erase.s: P_ROWS the first page of the block, P_CEMASKS 1 << bank */
 static int nand_fmiss_erase(uint32_t bank, uint32_t block)
@@ -840,7 +1038,6 @@ static int nand_fmiss_program(const struct nand_write *w, unsigned int n,
  * proven with. */
 #define FMISS_R6_UECC       0x40000000
 #define FMISS_R6_CORRECTED  0x0001fffe
-#define NAND_READ_TIMING    ((NAND_TUNK1 << 16) | (NAND_TWP << 12))
 
 static struct
 {
@@ -913,7 +1110,7 @@ static int nand_read_page_fmt(uint32_t bank, uint32_t page, void *databuf,
         memcpy(meta, nand_rd.meta, sizeof(nand_rd.meta));
     if (r6 & FMISS_R6_UECC)
         return NAND_ECC_FAILED;
-    /* Apple's VSVFL asks for a refresh when a sector needed at least its
+    /* The original firmware asks for a refresh when a sector needed at least its
      * FIL threshold minus one corrected bits: 5 for BCH8, 11 for BCH16.
      * Bit n of r6 says a sector had n bits corrected. */
     if (r6 & FMISS_R6_CORRECTED & ~((1u << (nand_ecclen == 26 ? 11 : 5)) - 1))
@@ -991,7 +1188,8 @@ void nand_set_writable(bool on)
  * only the bootloader's armed boot path may touch it */
 static bool nand_write_allowed(uint32_t bank, uint32_t block)
 {
-    return nand_writable && block != 0 && nand_fmiss_target_ok(bank, block);
+    return NAND_WRITES && nand_writable && block != 0
+           && nand_fmiss_target_ok(bank, block);
 }
 
 #ifdef BOOTLOADER
@@ -1006,7 +1204,8 @@ void nand_boot_arm_writes(void)
  * and the install or restore buttons. */
 static bool nand_boot_write_allowed(uint32_t bank, uint32_t block)
 {
-    return nand_boot_armed && block == 0 && nand_fmiss_target_ok(bank, block);
+    return NAND_WRITES && nand_boot_armed && block == 0
+           && nand_fmiss_target_ok(bank, block);
 }
 
 int nand_boot_erase_block(uint32_t bank, uint32_t block)
@@ -1381,6 +1580,7 @@ static uint32_t nand_user_start;
 static uint32_t nand_user_sectors;
 static uint8_t nand_user_buf[SECTOR_SIZE] STORAGE_ALIGN_ATTR;
 
+#if defined(IPOD_NANO4G)
 static bool nand_is_fat32_bs(const uint8_t *s)
 {
     return s[510] == 0x55 && s[511] == 0xaa
@@ -1432,11 +1632,100 @@ static int nand_find_user_disk(void)
     logf("nand: user disk at %lu", (unsigned long)outer);
     return 0;
 }
+#elif defined(IPOD_NANO5G)
+/* The nano 5G disk: the FAT partition of the outer MBR as a superfloppy
+ * (bounded by its size), or for older layouts the rest of the disk after
+ * the firmware partition (type 0x3f or 0). A partition table that cannot
+ * be read fails the lookup rather than offering the whole disk. */
+static uint32_t rd32le(const uint8_t *p)
+{
+    return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static int nand_find_user_disk(void)
+{
+    uint32_t total = ftl_num_sectors();
+    const uint8_t *e;
+    int i;
+
+    nand_user_start = 0;
+    nand_user_sectors = total;
+    if (ftl_read(0, 1, nand_user_buf))
+        return -1;
+    if (nand_user_buf[510] != 0x55 || nand_user_buf[511] != 0xaa)
+        return 0;
+    for (i = 0; i < 4; i++)
+    {
+        uint32_t start, size;
+
+        e = &nand_user_buf[0x1be + 16 * i];
+        start = rd32le(e + 8);
+        size = rd32le(e + 12);
+        if ((e[4] == 0x0b || e[4] == 0x0c || e[4] == 0x06 || e[4] == 0x0e)
+            && start && start < total && size && size <= total - start)
+        {
+            nand_user_start = start;
+            nand_user_sectors = size;
+            return 0;
+        }
+    }
+    for (i = 0; i < 4; i++)
+    {
+        uint32_t start, size;
+
+        e = &nand_user_buf[0x1be + 16 * i];
+        start = rd32le(e + 8);
+        size = rd32le(e + 12);
+        if ((e[4] == 0x3f || e[4] == 0x00) && size && start < total
+            && size < total - start)
+        {
+            nand_user_start = start + size;
+            nand_user_sectors = total - start - size;
+            return 0;
+        }
+    }
+    return 0;
+}
+#endif
 
 uint32_t nand_user_disk_start(void)
 {
     return nand_user_start;
 }
+
+#ifdef IPOD_NANO5G
+/* Logical sectors of the whole FTL disk, from the outer MBR on */
+int nand_read_flash_sectors(uint32_t lpn, int count, void *buf)
+{
+    if (!nand_ready)
+        return -1;
+    if (count <= 0)
+        return 0;
+    if (lpn >= ftl_num_sectors()
+        || (uint32_t)count > ftl_num_sectors() - lpn)
+        return -2;
+    nand_touch();
+    return ftl_read(lpn, count, buf) ? -3 : 0;
+}
+
+#if !defined(BOOTLOADER) || defined(NAND_BL_FTL_WRITE)
+int nand_write_flash_sectors(uint32_t lpn, int count, const void *buf)
+{
+    if (!nand_ready || count <= 0 || !buf)
+        return -1;
+    if (lpn >= ftl_num_sectors()
+        || (uint32_t)count > ftl_num_sectors() - lpn)
+        return -2;
+#ifdef BOOTLOADER
+    /* The bootloader writes only after the user has confirmed */
+    if (!ftl_is_writable() && ftl_arm_writes())
+        return -1;
+#endif
+    nand_touch();
+    return ftl_write(lpn, count, buf);
+}
+#endif
+#endif
 
 int nand_init(void)
 {
@@ -1448,6 +1737,17 @@ int nand_init(void)
     nand_chip = NULL;
     nand_id = 0;
     nand_ecclen = 13;
+
+#if defined(IPOD_NANO4G)
+    /* Programs and erases need no pin set up */
+#elif NAND_WRITES
+    /* Write enable, as the nano 5G firmware sets it before any program or
+     * erase: pin 8.6 high, then 0x41a us before the bus pins. Without it
+     * every program and erase is ignored. A build that does
+     * not write leaves the pin as it finds it. */
+    GPIOCMD = 0x8060f;
+    udelay(0x41a);
+#endif
 
     /* NAND pinmux, as the BootROM's NAND boot path (0x20001b70) sets it */
     PCON6 = (PCON6 & 0x0000000f) | 0x22222220;
@@ -1497,6 +1797,8 @@ int nand_init(void)
             return NAND_ERR_UNKNOWN;
     if (nand_banks != 2 && nand_banks != NAND_MAX_BANKS)
         return NAND_ERR_UNKNOWN;
+    if (nand_set_timing())
+        return NAND_ERR_UNKNOWN;
 
     nand_ready = true;
     nand_fill_geo();
@@ -1513,6 +1815,12 @@ int nand_init(void)
         logf("nand: partition table unreadable");
         return NAND_ERR_MBR;
     }
+#if defined(IPOD_NANO5G) && !defined(BOOTLOADER)
+    /* Before the file system is mounted: the firmware partition is not part
+     * of the disk Rockbox mounts */
+    if (ftl_is_writable())
+        fwpart_swap_default_layout();
+#endif
     return 0;
 }
 
@@ -1547,9 +1855,13 @@ int nand_spinup_time(void)
 #ifdef HAVE_STORAGE_FLUSH
 int nand_flush(void)
 {
+#if NAND_WRITES
     if (!nand_ready)
         return -1;
     return ftl_sync();
+#else
+    return 0;
+#endif
 }
 #endif
 
@@ -1571,6 +1883,7 @@ int nand_read_sectors(IF_MD(int drive,) sector_t start, int incount,
     return rc;
 }
 
+#if NAND_WRITES
 int nand_write_sectors(IF_MD(int drive,) sector_t start, int count,
                       const void* outbuf)
 {
@@ -1588,6 +1901,28 @@ int nand_write_sectors(IF_MD(int drive,) sector_t start, int count,
         nand_touch();
     return rc;
 }
+#else
+/* Read-only loader: no write path is linked in. */
+int nand_write_sectors(IF_MD(int drive,) sector_t start, int count,
+                      const void* outbuf)
+{
+    IF_MD((void)drive);
+    (void)start;
+    (void)count;
+    (void)outbuf;
+    return -1;
+}
+#endif
+
+#ifdef HAVE_STORAGE_READONLY
+/* Read-only while the FTL refuses writes: on a medium it cannot commit to,
+ * after a failed write, and in the bootloader */
+bool nand_readonly(IF_MD_NONVOID(int drive))
+{
+    IF_MD((void)drive);
+    return !nand_ready || !ftl_is_writable();
+}
+#endif
 
 /* Commit the FTL once the NAND has been quiet this long after a write, so
  * that a reset or a battery pull does not leave a volume to rebuild. On a
@@ -1616,7 +1951,11 @@ void nand_get_info(IF_MD(int drive,) struct storage_info *info)
     info->sector_size = SECTOR_SIZE;
     info->num_sectors = nand_user_sectors;
     info->vendor = "Apple";
+#if defined(IPOD_NANO4G)
     info->product = "iPod Nano 4G";
+#elif defined(IPOD_NANO5G)
+    info->product = "iPod Nano 5G";
+#endif
     info->revision = "1.0";
 }
 #endif

@@ -96,6 +96,9 @@ static int recsource_func(void)
 }
 MENUITEM_FUNCTION(recsource, 0, ID2P(LANG_RECORDING_SOURCE),
                   recsource_func, recmenu_callback, Icon_Menu_setting);
+#ifdef IPOD_NANO5G
+MENUITEM_SETTING(recmicinput, &global_settings.rec_mic_input, NULL);
+#endif
 
 /* Makes an options list from a source list of options and indexes */
 static void make_options_from_indexes(const struct opt_items *src_names,
@@ -589,6 +592,9 @@ MAKE_MENU(recording_settings_menu, ID2P(LANG_RECORDING_SETTINGS),
             NULL, Icon_Recording,
             &recformat, &enc_global_config_menu_item,
             &recfrequency, &recsource, /* recsource not shown if no_source */
+#ifdef IPOD_NANO5G
+            &recmicinput,
+#endif
             &recchannels,
             &recmonomode,
             &filesplitoptionsmenu,

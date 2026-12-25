@@ -37,6 +37,24 @@ void INT_TIMERB(void)
 
 void tick_start(unsigned int interval_in_ms)
 {
+#if CONFIG_CPU == S5L8730
+    /* Source 0x140 selects OSC0 / 4: 6 MHz on nano5g. The old 3 MHz
+     * assumption matches the reported double-speed running-time counter.
+     * Derive the reload from the target oscillator definition, keeping the
+     * rate correction here rather than compensating in individual users.
+     * Both timer-1 gates are required. */
+    clockgate_enable(CLOCKGATE_TIMERB, true);
+    clockgate_enable(CLOCKGATE_TIMERB_2, true);
+    TBCMD = 0;
+    unsigned int period = (S5L8702_OSC0_HZ / 4 / 1000) * interval_in_ms;
+    unsigned int divisor = 1;
+    while (period / divisor > 0xffff)
+        divisor++;
+    TBDATA0 = period / divisor;
+    TBPRE = divisor - 1;
+    TBCON = 0x1140; /* oscillator / 4, interval, DATA0 interrupt */
+    TBCMD = 3;
+#else
     int cycles = 10 * interval_in_ms;
 
     /* configure timer for 10 kHz (crystal / 16 / prescaler) */
@@ -50,5 +68,6 @@ void tick_start(unsigned int interval_in_ms)
             (0 << 4);   /* TB_MODE_SEL = interval mode */
     TBDATA0 = cycles;   /* set interval period */
     TBCMD = (1 << 0);   /* TB_EN */
+#endif
 }
 

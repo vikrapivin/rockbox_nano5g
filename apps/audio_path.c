@@ -168,6 +168,11 @@ int audio_get_spdif_sample_rate(void)
 #ifdef HAVE_SPEAKER
 void audio_enable_speaker(int mode)
 {
+#ifdef IPOD_NANO5G
+    /* Keep Auto in the driver: plugins can consume jack events without
+     * passing them through the main UI's event handler. */
+    audiohw_set_speaker_mode(mode);
+#else
 #if defined(HAVE_HEADPHONE_DETECTION) || defined(HAVE_LINEOUT_DETECTION)
     /* if needed, query jack state */
     if(mode == 2)
@@ -184,5 +189,6 @@ void audio_enable_speaker(int mode)
 #endif
     /* treat any nonzero value as enable */
     audiohw_enable_speaker(mode);
+#endif
 }
 #endif

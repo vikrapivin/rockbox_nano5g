@@ -1,0 +1,50 @@
+# Copyright (C) 2026 Viktor Krapivin
+# SPDX-License-Identifier: GPL-2.0-or-later
+# GNU GPL version 2 or (at your option) later. WITHOUT ANY WARRANTY.
+# Original FFmpeg source notices remain unchanged.
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -340,6 +340,10 @@
+ typedef struct H264Context {
+     const AVClass *class;
+     AVCodecContext *avctx;
++    /* Rockbox nano5g optional slice accelerator. Zero means use software;
++     * after=1 observes a completed software slice for pixel validation. */
++    int (*nano5g_decode)(struct H264Context *, const H2645NAL *, void *, int after);
++    void *nano5g_opaque;
+     VideoDSPContext vdsp;
+     H264DSPContext h264dsp;
+     H264ChromaContext h264chroma;
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -677,8 +677,28 @@
+                 if (h->avctx->hwaccel) {
+                     ret = FF_HW_CALL(avctx, decode_slice, nal->raw_data, nal->raw_size);
+                     h->nb_slice_ctx_queued = 0;
+-                } else
+-                    ret = ff_h264_execute_decode_slices(h);
++                } else {
++                    int accelerated = h->nano5g_decode &&
++                        h->nano5g_decode(h, nal, h->nano5g_opaque, 0) > 0;
++                    if (accelerated) {
++                        H264SliceContext *sl = &h->slice_ctx[0];
++                        /* The whole picture is the peripheral's: mark it
++                         * complete once. One mark per slice drives
++                         * error_count below zero, and ff_er_frame_end then
++                         * flags every multi-slice picture as concealed. */
++                        if (CONFIG_ERROR_RESILIENCE && h->enable_er &&
++                            h->current_slice == 1)
++                            ff_er_add_slice(&h->er, 0, 0, h->mb_width - 1,
++                                            h->mb_height - 1, ER_MB_END);
++                        sl->mb_y = h->mb_y = h->mb_height;
++                        h->nb_slice_ctx_queued = 0;
++                        ret = 0;
++                    } else {
++                        ret = ff_h264_execute_decode_slices(h);
++                        if (ret >= 0 && h->nano5g_decode)
++                            h->nano5g_decode(h, nal, h->nano5g_opaque, 1);
++                    }
++                }
+                 if (ret < 0 && (h->avctx->err_recognition & AV_EF_EXPLODE))
+                     goto end;
+             }

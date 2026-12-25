@@ -39,6 +39,11 @@
 #define CPUFREQ_NORMAL  (CPUFREQ_MAX / 4)
 #define CPUFREQ_DEFAULT CPUFREQ_NORMAL
 #define CPUFREQ_USB     (CPUFREQ_MAX * 2)
+#elif (CONFIG_CPU == S5L8730)
+/* PLL0 = 24 MHz * 206 / 18 = 274.67 MHz, HClk = PClk = half of it */
+#define CPUFREQ_MAX     274000000
+#define CPUFREQ_DEFAULT 137000000
+#define CPUFREQ_NORMAL  137000000
 #endif
 
 #define STORAGE_WANTS_ALIGN
@@ -61,6 +66,13 @@ static inline void udelay(unsigned usecs)
 
 void usb_insert_int(void);
 void usb_remove_int(void);
+
+/* VIC1 interrupts (bit = irq - 32) whose edge latch is cleared before their
+ * handler runs instead of after it, so an edge raised during the handler is
+ * kept and serviced next (the iPod OS MPEG-4 ISR acknowledges first) */
+#if CONFIG_CPU == S5L8730
+extern volatile uint32_t vic1_ack_first;
+#endif
 
 #ifdef BOOTLOADER
 void system_preinit(void);

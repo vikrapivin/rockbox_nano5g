@@ -1,0 +1,776 @@
+--- a/libavcodec/arm/Makefile
++++ b/libavcodec/arm/Makefile
+@@ -65,6 +65,7 @@
+ # ARMv6 optimizations
+ # subsystems
+ ARMV6-OBJS-$(CONFIG_AC3DSP)            += arm/ac3dsp_armv6.o
++ARMV6-OBJS-$(CONFIG_H264QPEL)          += arm/h264qpel_armv6.o
+ ARMV6-OBJS-$(CONFIG_HPELDSP)           += arm/hpeldsp_init_armv6.o      \
+                                           arm/hpeldsp_armv6.o
+ ARMV6-OBJS-$(CONFIG_IDCTDSP)           += arm/idctdsp_init_armv6.o      \
+--- a/libavcodec/arm/h264qpel_init_arm.c
++++ b/libavcodec/arm/h264qpel_init_arm.c
+@@ -26,6 +26,21 @@
+ #include "libavutil/arm/cpu.h"
+ #include "libavcodec/h264qpel.h"
+ 
++#define H264QPEL_ARMV6_PROTO(op, size, xy) \
++    void ff_ ## op ## _h264_qpel ## size ## _mc ## xy ## _armv6(uint8_t *dst, \
++                                                              const uint8_t *src, \
++                                                              ptrdiff_t stride);
++#define H264QPEL_ARMV6_ALL(m, op, size) \
++    m(op, size, 00) m(op, size, 10) m(op, size, 20) m(op, size, 30) \
++    m(op, size, 01) m(op, size, 11) m(op, size, 21) m(op, size, 31) \
++    m(op, size, 02) m(op, size, 12) m(op, size, 22) m(op, size, 32) \
++    m(op, size, 03) m(op, size, 13) m(op, size, 23) m(op, size, 33)
++
++H264QPEL_ARMV6_ALL(H264QPEL_ARMV6_PROTO, put, 16)
++H264QPEL_ARMV6_ALL(H264QPEL_ARMV6_PROTO, put,  8)
++H264QPEL_ARMV6_ALL(H264QPEL_ARMV6_PROTO, avg, 16)
++H264QPEL_ARMV6_ALL(H264QPEL_ARMV6_PROTO, avg,  8)
++
+ void ff_put_h264_qpel16_mc00_neon(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
+ void ff_put_h264_qpel16_mc10_neon(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
+ void ff_put_h264_qpel16_mc20_neon(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
+@@ -99,6 +114,33 @@
+     const int high_bit_depth = bit_depth > 8;
+     int cpu_flags = av_get_cpu_flags();
+ 
++#if HAVE_ARMV6
++    if (have_armv6(cpu_flags) && bit_depth == 8) {
++#define H264QPEL_ARMV6_SET(op, idx, size)                                          \
++        c->op ## _h264_qpel_pixels_tab[idx][ 0] = ff_ ## op ## _h264_qpel ## size ## _mc00_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 1] = ff_ ## op ## _h264_qpel ## size ## _mc10_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 2] = ff_ ## op ## _h264_qpel ## size ## _mc20_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 3] = ff_ ## op ## _h264_qpel ## size ## _mc30_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 4] = ff_ ## op ## _h264_qpel ## size ## _mc01_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 5] = ff_ ## op ## _h264_qpel ## size ## _mc11_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 6] = ff_ ## op ## _h264_qpel ## size ## _mc21_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 7] = ff_ ## op ## _h264_qpel ## size ## _mc31_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 8] = ff_ ## op ## _h264_qpel ## size ## _mc02_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][ 9] = ff_ ## op ## _h264_qpel ## size ## _mc12_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][10] = ff_ ## op ## _h264_qpel ## size ## _mc22_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][11] = ff_ ## op ## _h264_qpel ## size ## _mc32_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][12] = ff_ ## op ## _h264_qpel ## size ## _mc03_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][13] = ff_ ## op ## _h264_qpel ## size ## _mc13_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][14] = ff_ ## op ## _h264_qpel ## size ## _mc23_armv6; \
++        c->op ## _h264_qpel_pixels_tab[idx][15] = ff_ ## op ## _h264_qpel ## size ## _mc33_armv6
++        H264QPEL_ARMV6_SET(put, 0, 16);
++        H264QPEL_ARMV6_SET(put, 1,  8);
++        H264QPEL_ARMV6_SET(avg, 0, 16);
++        H264QPEL_ARMV6_SET(avg, 1,  8);
++#undef H264QPEL_ARMV6_SET
++    }
++#endif
++
+     if (have_neon(cpu_flags) && !high_bit_depth) {
+         c->put_h264_qpel_pixels_tab[0][ 0] = ff_put_h264_qpel16_mc00_neon;
+         c->put_h264_qpel_pixels_tab[0][ 1] = ff_put_h264_qpel16_mc10_neon;
+--- /dev/null
++++ b/libavcodec/arm/h264qpel_armv6.S
+@@ -0,0 +1,705 @@
++/*
++ * H.264 quarter-pel motion compensation, ARMv6 SIMD (8-bit)
++ * Copyright (C) 2026 Viktor Krapivin
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/arm/asm.S"
++
++/*
++ * Plain ARMv6 (no v6T2, no NEON).  Source pointers may have any alignment:
++ * the filters use byte loads, the full-pel copies use aligned word loads
++ * plus shifts.  No unaligned word or halfword access is made anywhere.
++ * Destination pointers and strides must be multiples of 4 (H.264 blocks in
++ * frame buffers and in the bipred scratch buffer always are; the C version
++ * stores whole words to dst as well).  Strides are taken as positive and
++ * below 32768.
++ *
++ * 6-tap filter (1,-5,20,20,-5,1).  Two output columns x and x+2 (or two
++ * adjacent columns for the hv intermediate) are computed at once in the two
++ * 16-bit halves of a register.  All partial sums are non-negative and below
++ * 2^16 until the single SSUB16, so plain ADDs with shifts never carry from
++ * one half into the other.  Single-stage outputs: USAT16 to 0..8191 of
++ * (sum + 16), then >> 5 and mask = CLIP((sum + 16) >> 5).
++ * hv: vertical pass into signed 16-bit (exact, as the C intermediate; the
++ * filter is separable without rounding, so the order of the passes does not
++ * change the result), then horizontal SMLAD pass with CLIP((x + 512) >> 10).
++ * Rounded average of packed bytes: avg(a, b) = USUB8(a, UHSUB8(a, b))
++ * = a - floor((a - b) / 2) = (a + b + 1) >> 1 per byte.
++ */
++
++@ ---------------------------------------------------------------------------
++@ constant setup helpers
++
++.macro  rnd_mask_consts                 @ r10 = 0x00100010, r11 = 0x00ff00ff
++        mov             r10, #16
++        orr             r10, r10, r10, lsl #16
++        mov             r11, #0xff
++        orr             r11, r11, r11, lsl #16
++.endm
++
++@ out = rnd_avg(out, mem) with t as scratch
++.macro  avg_word        out, t
++        uhsub8          \t,  \out, \t
++        usub8           \out, \out, \t
++.endm
++
++@ one 6-tap pair: result into \a (which holds the -2 tap row/col and dies),
++@ taps: \a=-2, \b=-1, \c=0, \d=+1, \e=+2, \f=+3; lr scratch
++.macro  tap6_sum        a, b, c, d, e, f
++        add             lr,  \c,  \d                @ s1
++        add             \a,  \a,  \f                @ s3
++        add             lr,  lr,  lr,  lsl #2       @ 5*s1
++        add             \a,  \a,  lr,  lsl #2       @ 20*s1 + s3
++        add             lr,  \b,  \e                @ s2
++.endm
++.macro  tap6_rnd        a, b, c, d, e, f            @ packed CLIP((x+16)>>5)
++        tap6_sum        \a, \b, \c, \d, \e, \f
++        add             \a,  \a,  r10
++        add             lr,  lr,  lr,  lsl #2       @ 5*s2
++        ssub16          \a,  \a,  lr
++        usat16          \a,  #13, \a
++        and             \a,  r11, \a,  lsr #5
++.endm
++.macro  tap6_raw        a, b, c, d, e, f            @ packed signed sum
++        tap6_sum        \a, \b, \c, \d, \e, \f
++        add             lr,  lr,  lr,  lsl #2
++        ssub16          \a,  \a,  lr
++.endm
++
++@ ---------------------------------------------------------------------------
++@ Horizontal lowpass, 8 columns, r3 rows.
++@ r0 = dst, r1 = src, r2 = src_stride | dst_stride << 16, r3 = rows
++@ avg: average with dst; l2: 1 = average with src[0..7], 2 = with src[1..8]
++
++.macro  h8_func         name, avg, l2
++function \name
++        push            {r4-r11, lr}
++        rnd_mask_consts
++1:
++        ldrb            r4,  [r1, #-2]
++        ldrb            r6,  [r1, #0]
++        ldrb            r5,  [r1, #-1]
++        ldrb            r7,  [r1, #1]
++        ldrb            r8,  [r1, #2]
++        ldrb            r9,  [r1, #3]
++        orr             r4,  r4,  r6,  lsl #16      @ V-2 = p-2 | p0 << 16
++        ldrb            r12, [r1, #4]
++        orr             r5,  r5,  r7,  lsl #16      @ V-1
++        ldrb            lr,  [r1, #5]
++        orr             r6,  r6,  r8,  lsl #16      @ V0
++        orr             r7,  r7,  r9,  lsl #16      @ V1
++        orr             r8,  r8,  r12, lsl #16      @ V2
++        orr             r9,  r9,  lr,  lsl #16      @ V3
++        tap6_rnd        r4,  r5,  r6,  r7,  r8,  r9 @ [o0, o2]
++        ldrb            lr,  [r1, #6]
++        orr             r12, r12, lr,  lsl #16      @ V4
++  .if \l2 == 1
++        orr             lr,  r6,  r7,  lsl #8       @ src[0..3]
++  .elseif \l2 == 2
++        orr             lr,  r7,  r8,  lsl #8       @ src[1..4]
++  .endif
++        @ [o1, o3]: taps V-1..V4, V-1, V0, V1 die
++        add             r7,  r7,  r8
++        add             r5,  r5,  r12
++        add             r7,  r7,  r7,  lsl #2
++        add             r7,  r5,  r7,  lsl #2
++        add             r6,  r6,  r9
++        add             r7,  r7,  r10
++        add             r6,  r6,  r6,  lsl #2
++        ssub16          r7,  r7,  r6
++        usat16          r7,  #13, r7
++        and             r7,  r11, r7,  lsr #5
++        orr             r4,  r4,  r7,  lsl #8
++  .if \l2
++        avg_word        r4,  lr
++  .endif
++  .if \avg
++        ldr             r5,  [r0]
++        avg_word        r4,  r5
++  .endif
++        str             r4,  [r0]
++        ldrb            r4,  [r1, #5]
++        ldrb            r6,  [r1, #7]
++        ldrb            r5,  [r1, #6]
++        ldrb            r7,  [r1, #8]
++        ldrb            lr,  [r1, #9]
++        orr             r4,  r4,  r6,  lsl #16      @ V5
++        orr             r5,  r5,  r7,  lsl #16      @ V6
++        orr             r6,  r6,  lr,  lsl #16      @ V7
++        ldrb            lr,  [r1, #10]
++        orr             r7,  r7,  lr,  lsl #16      @ V8
++        @ [o4, o6]: V2 r8, V3 r9, V4 r12, V5 r4, V6 r5, V7 r6
++        tap6_rnd        r8,  r9,  r12, r4,  r5,  r6
++  .if \l2 == 1
++        orr             lr,  r12, r4,  lsl #8       @ src[4..7]
++  .elseif \l2 == 2
++        orr             lr,  r4,  r5,  lsl #8       @ src[5..8]
++  .endif
++        @ [o5, o7]: V3 r9, V4 r12, V5 r4, V6 r5, V7 r6, V8 r7
++        add             r4,  r4,  r5
++        add             r9,  r9,  r7
++        add             r4,  r4,  r4,  lsl #2
++        add             r9,  r9,  r4,  lsl #2
++        add             r12, r12, r6
++        add             r9,  r9,  r10
++        add             r12, r12, r12, lsl #2
++        ssub16          r9,  r9,  r12
++        usat16          r9,  #13, r9
++        and             r9,  r11, r9,  lsr #5
++        orr             r8,  r8,  r9,  lsl #8
++  .if \l2
++        avg_word        r8,  lr
++  .endif
++  .if \avg
++        ldr             r9,  [r0, #4]
++        avg_word        r8,  r9
++  .endif
++        str             r8,  [r0, #4]
++        add             r0,  r0,  r2,  lsr #16
++        uxtah           r1,  r1,  r2
++        subs            r3,  r3,  #1
++        bne             1b
++        pop             {r4-r11, pc}
++endfunc
++.endm
++
++h8_func h264_qpel8_h_put_armv6,         0, 0
++h8_func h264_qpel8_h_avg_armv6,         1, 0
++h8_func h264_qpel8_h_put_l2a_armv6,     0, 1
++h8_func h264_qpel8_h_put_l2b_armv6,     0, 2
++h8_func h264_qpel8_h_avg_l2a_armv6,     1, 1
++h8_func h264_qpel8_h_avg_l2b_armv6,     1, 2
++
++.macro  h16_func        v
++function h264_qpel16_h_\v\()_armv6
++        push            {r0-r3, lr}
++        bl              h264_qpel8_h_\v\()_armv6
++        pop             {r0-r3, lr}
++        add             r0,  r0,  #8
++        add             r1,  r1,  #8
++        b               h264_qpel8_h_\v\()_armv6
++endfunc
++.endm
++
++h16_func put
++h16_func avg
++h16_func put_l2a
++h16_func put_l2b
++h16_func avg_l2a
++h16_func avg_l2b
++
++@ ---------------------------------------------------------------------------
++@ Vertical lowpass, 8x8 block.
++@ r0 = dst, r1 = src, r2 = src_stride, r3 = dst_stride | l2_stride << 16,
++@ [sp] = l2 (only for l2 == 3)
++@ l2: 1 = average with src rows 0..7, 2 = rows 1..8, 3 = with l2 buffer
++@ Columns are done as (0,2) then (1,3) [then (4,6), (5,7)]; the first pass
++@ of each pair keeps its packed result rows at sp[0..7].
++
++.macro  vload           r
++        ldrb            lr,  [r1, #2]
++        ldrb            \r,  [r1], r2
++        orr             \r,  \r,  lr,  lsl #16
++.endm
++
++@ y = output row, ra..rf = rows y-2..y+3, pass: 0 = even cols, 1 = odd cols
++.macro  vstep_l2s       ra, rsrc
++        uhsub8          lr,  \ra, \rsrc
++        usub8           \ra, \ra, lr
++.endm
++
++.macro  vrow            y, pass, avg, l2, ra, rb, rc, rd, re, rf
++        tap6_rnd        \ra, \rb, \rc, \rd, \re, \rf
++  .if \l2 == 1
++        vstep_l2s       \ra, \rc
++  .elseif \l2 == 2
++        vstep_l2s       \ra, \rd
++  .endif
++  .if \pass == 0
++        str             \ra, [sp, #4*\y]
++  .else
++        ldr             lr,  [sp, #4*\y]
++        orr             \ra, lr,  \ra, lsl #8
++    .if \l2 == 3
++        ldr             lr,  [r12, r3, lsr #16]!
++        avg_word        \ra, lr
++    .endif
++    .if \avg
++        ldr             lr,  [r0]
++        avg_word        \ra, lr
++    .endif
++    .if \l2 == 3
++        str             \ra, [r0]
++        uxtah           r0,  r0,  r3
++    .else
++        str             \ra, [r0], r3
++    .endif
++  .endif
++  .if \y < 7
++        vload           \ra
++  .endif
++.endm
++
++.macro  vpass           pass, avg, l2
++        vload           r4
++        vload           r5
++        vload           r6
++        vload           r7
++        vload           r8
++        vload           r9
++        vrow            0, \pass, \avg, \l2, r4, r5, r6, r7, r8, r9
++        vrow            1, \pass, \avg, \l2, r5, r6, r7, r8, r9, r4
++        vrow            2, \pass, \avg, \l2, r6, r7, r8, r9, r4, r5
++        vrow            3, \pass, \avg, \l2, r7, r8, r9, r4, r5, r6
++        vrow            4, \pass, \avg, \l2, r8, r9, r4, r5, r6, r7
++        vrow            5, \pass, \avg, \l2, r9, r4, r5, r6, r7, r8
++        vrow            6, \pass, \avg, \l2, r4, r5, r6, r7, r8, r9
++        vrow            7, \pass, \avg, \l2, r5, r6, r7, r8, r9, r4
++.endm
++
++.macro  v8_func         name, avg, l2
++function \name
++        push            {r4-r11, lr}
++        sub             sp,  sp,  #40
++  .if \l2 == 3
++        ldr             r12, [sp, #76]
++        sub             r12, r12, r3,  lsr #16      @ pre-indexed below
++  .endif
++        sub             r1,  r1,  r2,  lsl #1
++        str             r1,  [sp, #32]
++        mov             lr,  #2
++        str             lr,  [sp, #36]
++        rnd_mask_consts
++2:
++        vpass           0,  \avg, \l2
++        ldr             r1,  [sp, #32]
++        add             r1,  r1,  #1
++        vpass           1,  \avg, \l2
++        ldr             r1,  [sp, #32]
++        uxth            lr,  r3
++        sub             r0,  r0,  lr,  lsl #3
++        add             r0,  r0,  #4
++  .if \l2 == 3
++        mov             lr,  r3,  lsr #16
++        sub             r12, r12, lr,  lsl #3
++        add             r12, r12, #4
++  .endif
++        add             r1,  r1,  #4
++        str             r1,  [sp, #32]
++        ldr             lr,  [sp, #36]
++        subs            lr,  lr,  #1
++        str             lr,  [sp, #36]
++        bne             2b
++        add             sp,  sp,  #40
++        pop             {r4-r11, pc}
++endfunc
++.endm
++
++v8_func h264_qpel8_v_put_armv6,         0, 0
++v8_func h264_qpel8_v_avg_armv6,         1, 0
++v8_func h264_qpel8_v_put_l2a_armv6,     0, 1
++v8_func h264_qpel8_v_put_l2b_armv6,     0, 2
++v8_func h264_qpel8_v_avg_l2a_armv6,     1, 1
++v8_func h264_qpel8_v_avg_l2b_armv6,     1, 2
++v8_func h264_qpel8_v_put_l2t_armv6,     0, 3
++v8_func h264_qpel8_v_avg_l2t_armv6,     1, 3
++
++@ 16x16 = four 8x8 blocks; same arguments as the 8x8 functions
++.macro  b16_func        name, sub
++function \name
++        push            {r4-r8, lr}
++        sub             sp,  sp,  #8
++        ldr             r8,  [sp, #32]
++        mov             r4,  r0
++        mov             r5,  r1
++        mov             r6,  r2
++        mov             r7,  r3
++        str             r8,  [sp]
++        bl              \sub
++        add             r0,  r4,  #8
++        add             r1,  r5,  #8
++        mov             r2,  r6
++        mov             r3,  r7
++        add             r12, r8,  #8
++        str             r12, [sp]
++        bl              \sub
++        uxth            r12, r7
++        add             r4,  r4,  r12, lsl #3
++        add             r5,  r5,  r6,  lsl #3
++        mov             r12, r7,  lsr #16
++        add             r8,  r8,  r12, lsl #3
++        mov             r0,  r4
++        mov             r1,  r5
++        mov             r2,  r6
++        mov             r3,  r7
++        str             r8,  [sp]
++        bl              \sub
++        add             r0,  r4,  #8
++        add             r1,  r5,  #8
++        mov             r2,  r6
++        mov             r3,  r7
++        add             r12, r8,  #8
++        str             r12, [sp]
++        bl              \sub
++        add             sp,  sp,  #8
++        pop             {r4-r8, pc}
++endfunc
++.endm
++
++b16_func h264_qpel16_v_put_armv6,       h264_qpel8_v_put_armv6
++b16_func h264_qpel16_v_avg_armv6,       h264_qpel8_v_avg_armv6
++b16_func h264_qpel16_v_put_l2a_armv6,   h264_qpel8_v_put_l2a_armv6
++b16_func h264_qpel16_v_put_l2b_armv6,   h264_qpel8_v_put_l2b_armv6
++b16_func h264_qpel16_v_avg_l2a_armv6,   h264_qpel8_v_avg_l2a_armv6
++b16_func h264_qpel16_v_avg_l2b_armv6,   h264_qpel8_v_avg_l2b_armv6
++b16_func h264_qpel16_v_put_l2t_armv6,   h264_qpel8_v_put_l2t_armv6
++b16_func h264_qpel16_v_avg_l2t_armv6,   h264_qpel8_v_avg_l2t_armv6
++
++@ ---------------------------------------------------------------------------
++@ hv lowpass, 8x8 block.  Arguments as the vertical functions.
++@ Pass 1 (shared): vertical 6-tap of columns -2..10, rows 0..7, into
++@ tmp[y][g] (7 words per row): g = 0..5 hold columns (2g-2, 2g-1) as
++@ signed 16-bit pairs, g = 6 holds column 10 in its low half.
++
++.macro  vload2          r
++        ldrb            lr,  [r1, #1]
++        ldrb            \r,  [r1], r2
++        orr             \r,  \r,  lr,  lsl #16
++.endm
++.macro  vload1          r
++        ldrb            \r,  [r1], r2
++.endm
++
++.macro  hvrow1          y, ld, ra, rb, rc, rd, re, rf
++        tap6_raw        \ra, \rb, \rc, \rd, \re, \rf
++        str             \ra, [r10, #28*\y]
++  .if \y < 7
++        \ld             \ra
++  .endif
++.endm
++
++.macro  hvcol1          ld
++        \ld             r4
++        \ld             r5
++        \ld             r6
++        \ld             r7
++        \ld             r8
++        \ld             r9
++        hvrow1          0, \ld, r4, r5, r6, r7, r8, r9
++        hvrow1          1, \ld, r5, r6, r7, r8, r9, r4
++        hvrow1          2, \ld, r6, r7, r8, r9, r4, r5
++        hvrow1          3, \ld, r7, r8, r9, r4, r5, r6
++        hvrow1          4, \ld, r8, r9, r4, r5, r6, r7
++        hvrow1          5, \ld, r9, r4, r5, r6, r7, r8
++        hvrow1          6, \ld, r4, r5, r6, r7, r8, r9
++        hvrow1          7, \ld, r5, r6, r7, r8, r9, r4
++.endm
++
++@ r1 = src - 2*stride - 2, r2 = stride, r10 = tmp; keeps r0, r3, r12
++function h264_qpel8_hv_pass1_armv6
++        push            {r0, lr}
++        mov             r11, r1
++        mov             r0,  #6
++1:
++        mov             r1,  r11
++        hvcol1          vload2
++        add             r11, r11, #2
++        add             r10, r10, #4
++        subs            r0,  r0,  #1
++        bne             1b
++        mov             r1,  r11
++        hvcol1          vload1
++        pop             {r0, pc}
++endfunc
++
++@ pass 2 helpers: acc = out(x), Q regs hold column pairs
++@ even x: Q(x-2).C1 + Q(x).C2 + Q(x+2)xC1;  odd x: Q(x-1)xC4 + Q(x+1).C4
++@ + hi(Q(x-3)) + lo(Q(x+3)).  r2 = C1 [1,-5], r4 = C2 [20,20],
++@ r5 = C4 [20,-5], lr = 512
++.macro  hv_even         acc, qm, q0, qp
++        smlad           \acc, \qm, r2,  lr
++        smlad           \acc, \q0, r4,  \acc
++        smladx          \acc, \qp, r2,  \acc
++        usat            \acc, #8,  \acc, asr #10
++.endm
++.macro  hv_odd          acc, qmm, qm, qp, qpp
++        smladx          \acc, \qm, r5,  lr
++        smlad           \acc, \qp, r5,  \acc
++        add             \acc, \acc, \qmm, asr #16
++        sxtah           \acc, \acc, \qpp
++        usat            \acc, #8,  \acc, asr #10
++.endm
++
++.macro  hv_store        avg, l2, off
++  .if \l2
++    .if \off == 0
++        ldr             r10, [r12, r3, lsr #16]!
++    .else
++        ldr             r10, [r12, #4]
++    .endif
++        avg_word        r11, r10
++  .endif
++  .if \avg
++        ldr             r10, [r0, #\off]
++        avg_word        r11, r10
++  .endif
++        str             r11, [r0, #\off]
++.endm
++
++.macro  hv8_func        name, avg, l2
++function \name
++        push            {r4-r11, lr}
++        sub             sp,  sp,  #232
++  .if \l2
++        ldr             r12, [sp, #268]
++        sub             r12, r12, r3,  lsr #16
++  .endif
++        sub             r1,  r1,  r2,  lsl #1
++        sub             r1,  r1,  #2
++        mov             r10, sp
++        bl              h264_qpel8_hv_pass1_armv6
++        mov             r2,  #1
++        sub             r2,  r2,  #0x50000          @ C1 = [1, -5]
++        mov             r4,  #20
++        orr             r4,  r4,  r4,  lsl #16      @ C2 = [20, 20]
++        mov             r5,  #20
++        sub             r5,  r5,  #0x50000          @ C4 = [20, -5]
++        mov             lr,  #512
++        mov             r1,  sp
++3:
++        ldm             r1,  {r6-r9}                @ Q-2, Q0, Q2, Q4
++        hv_even         r11, r6,  r7,  r8
++        hv_odd          r10, r6,  r7,  r8,  r9
++        orr             r11, r11, r10, lsl #8
++        ldr             r6,  [r1, #16]              @ Q6
++        hv_even         r10, r7,  r8,  r9
++        orr             r11, r11, r10, lsl #16
++        hv_odd          r10, r7,  r8,  r9,  r6
++        orr             r11, r11, r10, lsl #24
++        hv_store        \avg, \l2, 0
++        ldr             r7,  [r1, #20]              @ Q8
++        hv_even         r11, r8,  r9,  r6
++        hv_odd          r10, r8,  r9,  r6,  r7
++        orr             r11, r11, r10, lsl #8
++        ldr             r8,  [r1, #24]              @ Q10
++        hv_even         r10, r9,  r6,  r7
++        orr             r11, r11, r10, lsl #16
++        hv_odd          r10, r9,  r6,  r7,  r8
++        orr             r11, r11, r10, lsl #24
++        hv_store        \avg, \l2, 4
++        uxtah           r0,  r0,  r3
++        add             r1,  r1,  #28
++        add             r10, sp,  #224
++        cmp             r1,  r10
++        bne             3b
++        add             sp,  sp,  #232
++        pop             {r4-r11, pc}
++endfunc
++.endm
++
++hv8_func h264_qpel8_hv_put_armv6,       0, 0
++hv8_func h264_qpel8_hv_avg_armv6,       1, 0
++hv8_func h264_qpel8_hv_put_l2t_armv6,   0, 1
++hv8_func h264_qpel8_hv_avg_l2t_armv6,   1, 1
++
++b16_func h264_qpel16_hv_put_armv6,      h264_qpel8_hv_put_armv6
++b16_func h264_qpel16_hv_avg_armv6,      h264_qpel8_hv_avg_armv6
++b16_func h264_qpel16_hv_put_l2t_armv6,  h264_qpel8_hv_put_l2t_armv6
++b16_func h264_qpel16_hv_avg_l2t_armv6,  h264_qpel8_hv_avg_l2t_armv6
++
++@ ---------------------------------------------------------------------------
++@ Full-pel copy / average (mc00), any source alignment.
++@ r0 = dst, r1 = src, r2 = stride
++
++.macro  pix_func        size, avg
++function ff_\()\avg\()_h264_qpel\size\()_mc00_armv6, export=1
++        push            {r4-r11, lr}
++        mov             r3,  #\size
++        ands            r12, r1,  #3
++        bic             r1,  r1,  #3
++        beq             2f
++        mov             r12, r12, lsl #3
++        rsb             lr,  r12, #32
++1:
++  .if \size == 16
++        ldm             r1,  {r4-r8}
++  .else
++        ldm             r1,  {r4-r6}
++  .endif
++        add             r1,  r1,  r2
++        mov             r4,  r4,  lsr r12
++        orr             r4,  r4,  r5,  lsl lr
++        mov             r5,  r5,  lsr r12
++        orr             r5,  r5,  r6,  lsl lr
++  .if \size == 16
++        mov             r6,  r6,  lsr r12
++        orr             r6,  r6,  r7,  lsl lr
++        mov             r7,  r7,  lsr r12
++        orr             r7,  r7,  r8,  lsl lr
++  .endif
++  .ifc \avg, avg
++        ldr             r9,  [r0]
++        avg_word        r4,  r9
++        ldr             r9,  [r0, #4]
++        avg_word        r5,  r9
++    .if \size == 16
++        ldr             r9,  [r0, #8]
++        avg_word        r6,  r9
++        ldr             r9,  [r0, #12]
++        avg_word        r7,  r9
++    .endif
++  .endif
++  .if \size == 16
++        stm             r0,  {r4-r7}
++  .else
++        stm             r0,  {r4-r5}
++  .endif
++        add             r0,  r0,  r2
++        subs            r3,  r3,  #1
++        bne             1b
++        pop             {r4-r11, pc}
++2:
++  .ifc \avg, avg
++    .if \size == 16
++        ldm             r1,  {r4-r7}
++        ldm             r0,  {r8-r11}
++        add             r1,  r1,  r2
++        avg_word        r4,  r8
++        avg_word        r5,  r9
++        avg_word        r6,  r10
++        avg_word        r7,  r11
++        stm             r0,  {r4-r7}
++    .else
++        ldm             r1,  {r4-r5}
++        ldm             r0,  {r8-r9}
++        add             r1,  r1,  r2
++        avg_word        r4,  r8
++        avg_word        r5,  r9
++        stm             r0,  {r4-r5}
++    .endif
++        add             r0,  r0,  r2
++        subs            r3,  r3,  #1
++  .else
++    .if \size == 16
++        ldm             r1,  {r4-r7}
++        add             r1,  r1,  r2
++        ldm             r1,  {r8-r11}
++        add             r1,  r1,  r2
++        stm             r0,  {r4-r7}
++        add             r0,  r0,  r2
++        stm             r0,  {r8-r11}
++    .else
++        ldm             r1,  {r4-r5}
++        add             r1,  r1,  r2
++        ldm             r1,  {r6-r7}
++        add             r1,  r1,  r2
++        stm             r0,  {r4-r5}
++        add             r0,  r0,  r2
++        stm             r0,  {r6-r7}
++    .endif
++        add             r0,  r0,  r2
++        subs            r3,  r3,  #2
++  .endif
++        bne             2b
++        pop             {r4-r11, pc}
++endfunc
++.endm
++
++pix_func 16, put
++pix_func 16, avg
++pix_func 8,  put
++pix_func 8,  avg
++
++@ ---------------------------------------------------------------------------
++@ Entry points.  r0 = dst, r1 = src, r2 = stride
++
++@ one filter stage, tail call
++.macro  mc_h            size, op, xy, v
++function ff_\op\()_h264_qpel\size\()_mc\xy\()_armv6, export=1
++        orr             r2,  r2,  r2,  lsl #16
++        mov             r3,  #\size
++        b               h264_qpel\size\()_h_\v\()_armv6
++endfunc
++.endm
++.macro  mc_v            size, op, xy, k, v
++function ff_\op\()_h264_qpel\size\()_mc\xy\()_armv6, export=1
++        mov             r3,  r2
++        b               h264_qpel\size\()_\k\()_\v\()_armv6
++endfunc
++.endm
++
++@ two stages: first = h (half-pel horizontal) or v (half-pel vertical)
++@ into tmp, then second (v or hv) averaged with tmp.
++@ fdy: first stage source + stride, fdx: first stage source + 1,
++@ sdx: second stage source + 1
++.macro  mc_2            size, op, xy, first, second, fdy, fdx, sdx
++function ff_\op\()_h264_qpel\size\()_mc\xy\()_armv6, export=1
++        push            {r0-r2, lr}
++        sub             sp,  sp,  #(\size*\size + 16)
++        add             r0,  sp,  #8
++  .if \fdy
++        add             r1,  r1,  r2
++  .endif
++  .if \fdx
++        add             r1,  r1,  #1
++  .endif
++  .ifc \first, h
++        orr             r2,  r2,  #(\size << 16)
++        mov             r3,  #\size
++        bl              h264_qpel\size\()_h_put_armv6
++  .else
++        mov             r3,  #\size
++        bl              h264_qpel\size\()_v_put_armv6
++  .endif
++        add             r12, sp,  #(\size*\size + 16)
++        ldm             r12, {r0-r2}
++  .if \sdx
++        add             r1,  r1,  #1
++  .endif
++        orr             r3,  r2,  #(\size << 16)
++        add             r12, sp,  #8
++        str             r12, [sp]
++        bl              h264_qpel\size\()_\second\()_\op\()_l2t_armv6
++        add             sp,  sp,  #(\size*\size + 28)
++        pop             {pc}
++endfunc
++.endm
++
++.macro  mc_all          size, op
++        mc_h            \size, \op, 10, \op\()_l2a
++        mc_h            \size, \op, 20, \op
++        mc_h            \size, \op, 30, \op\()_l2b
++        mc_v            \size, \op, 01, v, \op\()_l2a
++        mc_v            \size, \op, 02, v, \op
++        mc_v            \size, \op, 03, v, \op\()_l2b
++        mc_v            \size, \op, 22, hv, \op
++        mc_2            \size, \op, 11, h, v,  0, 0, 0
++        mc_2            \size, \op, 31, h, v,  0, 0, 1
++        mc_2            \size, \op, 13, h, v,  1, 0, 0
++        mc_2            \size, \op, 33, h, v,  1, 0, 1
++        mc_2            \size, \op, 21, h, hv, 0, 0, 0
++        mc_2            \size, \op, 23, h, hv, 1, 0, 0
++        mc_2            \size, \op, 12, v, hv, 0, 0, 0
++        mc_2            \size, \op, 32, v, hv, 0, 1, 0
++.endm
++
++mc_all 16, put
++mc_all 16, avg
++mc_all 8,  put
++mc_all 8,  avg

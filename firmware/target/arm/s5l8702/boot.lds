@@ -14,7 +14,7 @@ STARTUP(target/arm/s5l8702/crt0.o)
 
 #define MAX_LOADSIZE 8M  /* reserved for loading Rockbox binary */
 
-#if defined(IPOD_6G) || defined(IPOD_NANO3G) || defined(IPOD_NANO4G)
+#if defined(IPOD_6G) || defined(IPOD_NANO3G) || defined(IPOD_NANO4G) || defined(IPOD_NANO5G)
 MEMORY
 {
     DRAM  : ORIGIN = DRAM_ORIG, LENGTH = DRAM_SIZE
@@ -23,6 +23,12 @@ MEMORY
     /* s5l8702/s5l8720 maps address 0 to ROM, IRAM or DRAM */
     VECT_AREA : ORIGIN = 0, LENGTH = 1K
 
+#ifdef IPOD_NANO5G
+    /* The SRAM startup initializes SDRAM before crt0 relocates here. */
+    MOVE_AREA : ORIGIN = DRAM_ORIG + 16M, LENGTH = 1M
+    BSS_AREA : ORIGIN = DRAM_ORIG + 17M,
+               LENGTH = DRAM_SIZE - 17M - TTB_SIZE
+#else
     /* IRAM region where loaded IM3 body will be moved and executed,
        preserving the loaded IM3 header (0x600 or 0x800 bytes) at IRAM1_ORIG */
 #ifdef IPOD_NANO4G
@@ -37,6 +43,7 @@ MEMORY
     BSS_AREA  : ORIGIN = DRAM_ORIG + MAX_LOADSIZE,
                 LENGTH = DRAM_SIZE - MAX_LOADSIZE - TTB_SIZE
 #endif
+#endif /* IPOD_NANO5G */
 }
 #define LOAD_AREA   MOVE_AREA
 #else
@@ -86,6 +93,9 @@ SECTIONS
   .stack (NOLOAD) :
   {
      *(.stack)
+#if CONFIG_CPU == S5L8730
+     . = ALIGN(8);
+#endif
      _stackbegin = .;
      stackbegin = .;
 #ifdef IPOD_NANO4G
@@ -112,4 +122,14 @@ SECTIONS
     . = ALIGN(0x20);  /* align bzero size */
      _end = .;
   } > BSS_AREA
+
+#if CONFIG_CPU == S5L8730
+  ASSERT((_movestart & 31) == 0, "relocation start is not 32-byte aligned")
+  ASSERT((_moveend & 31) == 0, "relocation end is not 32-byte aligned")
+  ASSERT((_edata & 31) == 0, "BSS start is not 32-byte aligned")
+  ASSERT((_end & 31) == 0, "BSS end is not 32-byte aligned")
+  ASSERT((stackend & 7) == 0, "system stack is not 8-byte aligned")
+  ASSERT((_irqstackend & 7) == 0, "IRQ stack is not 8-byte aligned")
+  ASSERT((_fiqstackend & 7) == 0, "FIQ stack is not 8-byte aligned")
+#endif
 }

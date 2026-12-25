@@ -1,0 +1,14 @@
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -1311,7 +1311,10 @@
+     AVCodecParameters *par_tmp = NULL;
+     int ret;
+ 
+-    avctx_new = avcodec_alloc_context3(sti->avctx->codec);
++    /* Probing reopens a codec-less context as it does for a new stream.
++     * Else the closed decoder's private context (730 KiB for H.264) stays
++     * allocated for the whole playback. */
++    avctx_new = avcodec_alloc_context3(NULL);
+     if (!avctx_new) {
+         ret = AVERROR(ENOMEM);
+         goto fail;

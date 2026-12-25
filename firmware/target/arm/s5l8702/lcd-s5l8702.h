@@ -35,6 +35,9 @@ enum {
     MREG,       /* write multiple registers */
     DELAY,      /* unit: 64 us. */
 #endif
+#ifdef S5L_LCD_WITH_FILL
+    FILL,       /* paint the panel memory white */
+#endif
     END = 0xff
 };
 
@@ -109,6 +112,16 @@ void lcd_video_delay(void);
 void lcd_video_release(void (*complete)(void));
 void lcd_video_finish(void);
 int lcd_video_restore(uint32_t saved_mode);
+#endif
+
+#ifdef S5L_LCD_SEQ_FUNCTIONS
+/* Sequences are C functions (void (*)(void)) stored in the seq_* fields;
+ * they use these steps. */
+void s5l_lcd_seq_cmd(uint8_t cmd, int len, const uint8_t *data);
+void s5l_lcd_seq_sleep(int ticks);
+#ifdef S5L_LCD_WITH_FILL
+void s5l_lcd_seq_fill(void);
+#endif
 #endif
 
 #endif /* __LCD_S5L8702_H__ */

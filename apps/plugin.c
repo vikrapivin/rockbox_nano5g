@@ -889,8 +889,21 @@ static const struct plugin_api rockbox_api = {
 #ifdef HAVE_HW_VIDEO_DECODER
     target_get_hw_decoder,
 #endif
+#ifdef IPOD_NANO5G
+    &nano5g_avc_api,
+#endif
 #ifdef HAVE_JPEG
     clip_jpeg_fd,
+#endif
+#ifdef HAVE_CAMERA
+    &target_camera_api,
+#endif
+#ifdef IPOD_NANO5G
+    &nano5g_video_api,
+    nano5g_rsrc_install,
+    &nano5g_mp4v_api,
+    &nano5g_gpu_api,
+    &nano5g_accel_api,
 #endif
 
     /* new stuff at the end, sort into place next time

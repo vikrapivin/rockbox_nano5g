@@ -68,6 +68,14 @@ static bool enable_sw_poweroff = true;
 
 /* how long until repeat kicks in, in centiseconds */
 #define REPEAT_START      (30*HZ/100)
+#ifdef IPOD_NANO5G
+/* Menu and Select repeats open alternate actions. A deliberate hold should
+ * survive ordinary 300-700 ms clicks; keep seek and volume responsive. */
+#define REPEAT_DELAY(btn) (((btn)==BUTTON_MENU || (btn)==BUTTON_SELECT) ? \
+                         (75*HZ/100) : REPEAT_START)
+#else
+#define REPEAT_DELAY(btn) REPEAT_START
+#endif
 
 /* The next two make repeat "accelerate", which is nice for lists
  * which begin to scroll a bit faster when holding until the
@@ -214,6 +222,9 @@ static void button_tick(void)
     int diff;
     int btn;
     int data = 0;
+#ifdef IPOD_NANO5G
+    bool first_repeat = false;
+#endif
 
     button_remote_post();
 
@@ -249,6 +260,11 @@ static void button_tick(void)
             /* normal keypress */
             if ( btn != lastbtn )
             {
+#ifdef IPOD_NANO5G
+                /* A new key/chord must not inherit time spent holding the
+                 * previous one when there was no idle sample between them. */
+                count = 0;
+#endif
                 post = true;
                 repeat = false;
                 repeat_speed = REPEAT_INTERVAL_START;
@@ -315,7 +331,10 @@ static void button_tick(void)
 
                             /* Safety net for players without hardware
                                poweroff */
-#if (CONFIG_PLATFORM & PLATFORM_NATIVE)
+                            /* Not on the nano 5G: its power_off() takes the I2C mutex, which this
+                               tick interrupt must not block on; the power thread's shutdown timeout
+                               is the fallback there */
+#if (CONFIG_PLATFORM & PLATFORM_NATIVE) && !defined(IPOD_NANO5G)
                             if(repeat_count > POWEROFF_COUNT * 10)
                                 power_off();
 #endif
@@ -326,7 +345,7 @@ static void button_tick(void)
                 else
                 {
                     ++count;
-                    if (count > REPEAT_START
+                    if (count > REPEAT_DELAY(btn)
 #ifdef HAVE_TOUCHSCREEN
                         /* For touch events we want to repost quickly since
                          * the coordinates can change */
@@ -337,6 +356,9 @@ static void button_tick(void)
                     {
                         post = true;
                         repeat = true;
+#ifdef IPOD_NANO5G
+                        first_repeat = true;
+#endif
 #ifdef HAVE_SW_POWEROFF
                         repeat_count = 0;
 #endif
@@ -356,9 +378,21 @@ static void button_tick(void)
             {
                 if (repeat)
                 {
-                    /* Only post repeat events if the queue is empty,
-                     * to avoid afterscroll effects. */
-                    if (button_queue_try_post(BUTTON_REPEAT | btn, data))
+                    bool posted;
+#ifdef IPOD_NANO5G
+                    /* The first repeat distinguishes a hold from a click.
+                     * Preserve it behind a queued press, otherwise a busy
+                     * UI could turn a long hold into a short-click action. */
+                    if (first_repeat)
+                    {
+                        button_queue_post(BUTTON_REPEAT | btn, data);
+                        posted = true;
+                    }
+                    else
+#endif
+                        /* Throttle subsequent repeats to avoid afterscroll. */
+                        posted = button_queue_try_post(BUTTON_REPEAT | btn, data);
+                    if (posted)
                     {
 #ifdef HAVE_BACKLIGHT
 #ifdef HAVE_REMOTE_LCD

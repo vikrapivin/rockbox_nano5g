@@ -107,6 +107,16 @@ OUTPUT_FORMAT(elf32-littlemips)
 #define IRAMORIG (0x00000000 + (56*1024))
 #define IRAMSIZE (136*1024)
 
+#elif CONFIG_CPU==S5L8730
+/* S5L8730 has 448KB of IRAM at 0x22000000, seen at address 0 through the
+ * first MMU section (cached). The 64KB blocks at 0x22010000 and 0x22020000
+ * are 20-30% slower than the rest (measured on the device), so plugins and codecs
+ * use the fast blocks 0x22030000..0x2206ffff (virtual 0x30000..0x6ffff). */
+#define DRAMORIG 0x08000000
+#define DRAMSIZE (DRAM_SIZE - PLUGIN_BUFFER_SIZE - CODEC_SIZE - TTB_SIZE)
+#define IRAMORIG (0x00000000 + (192*1024))
+#define IRAMSIZE (256*1024)
+
 #elif CONFIG_CPU == JZ4732 || CONFIG_CPU == JZ4760B
 /* fake 'iram' region occupies first 16k */
 #define DRAMORIG 0x80004000

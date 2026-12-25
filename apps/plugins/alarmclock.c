@@ -38,9 +38,9 @@ static inline int get_button(void)
 
 static int rem_seconds(void)
 {
-    int seconds = (((alarms[0] - rb->get_time()->tm_hour) * 3600)
-                  +((alarms[1] - rb->get_time()->tm_min)  * 60)
-                  -(rb->get_time()->tm_sec));
+    const struct tm now = *rb->get_time();
+    int seconds = (alarms[0] - now.tm_hour) * 3600
+                  + (alarms[1] - now.tm_min) * 60 - now.tm_sec;
 
     /* The tomorrow flag means that the alarm should ring on the next day */
     if (seconds > prev_tick) tomorrow = false;
@@ -132,13 +132,25 @@ enum plugin_status plugin_start(const void* parameter)
                          "Play or pause one first.");
         return PLUGIN_ERROR;
     }
+    const struct tm *now = rb->get_time();
+    if (now->tm_year < 100 || now->tm_year > 199 ||
+        now->tm_mon < 0 || now->tm_mon > 11 || now->tm_mday < 1) {
+        rb->splash(HZ*2, "Set time/date in Settings first.");
+        return PLUGIN_ERROR;
+    }
     pause_audio();
 
     while(!quit) {
         FOR_NB_SCREENS(i) {
             draw(rb->screens[i]);
         }
+        /* An armed alarm must remain awake, including with Hold engaged. */
+        rb->reset_poweroff_timer();
         button = get_button();
+        if (rb->default_event_handler(button) == SYS_USB_CONNECTED) {
+            quit = usb = true;
+            break;
+        }
 
 #if (CONFIG_KEYPAD == IPOD_1G2G_PAD) \
     || (CONFIG_KEYPAD == IPOD_3G_PAD) \
@@ -192,8 +204,6 @@ enum plugin_status plugin_start(const void* parameter)
                 }
 
                 default:
-                    if (rb->default_event_handler(button) == SYS_USB_CONNECTED)
-                        quit = usb = true;
                     break;
             }
         }

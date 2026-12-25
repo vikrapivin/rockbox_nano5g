@@ -1,0 +1,88 @@
+--- a/libavcodec/msvideo1.c
++++ b/libavcodec/msvideo1.c
+@@ -327,6 +327,12 @@
+     else
+         msvideo1_decode_16bit(s);
+ 
++    /* These stateful decoders do not derive random-access flags themselves.
++     * Preserve the container's key flag without treating delta frames as keys. */
++    s->frame->flags &= ~AV_FRAME_FLAG_KEY;
++    if (avpkt->flags & AV_PKT_FLAG_KEY)
++        s->frame->flags |= AV_FRAME_FLAG_KEY;
++
+     if ((ret = av_frame_ref(rframe, s->frame)) < 0)
+         return ret;
+ 
+--- a/libavcodec/msrle.c
++++ b/libavcodec/msrle.c
+@@ -137,6 +137,12 @@
+         ff_msrle_decode(avctx, s->frame, avctx->bits_per_coded_sample, &s->gb);
+     }
+ 
++    /* These stateful decoders do not derive random-access flags themselves.
++     * Preserve the container's key flag without treating delta frames as keys. */
++    s->frame->flags &= ~AV_FRAME_FLAG_KEY;
++    if (avpkt->flags & AV_PKT_FLAG_KEY)
++        s->frame->flags |= AV_FRAME_FLAG_KEY;
++
+     if ((ret = av_frame_ref(rframe, s->frame)) < 0)
+         return ret;
+ 
+--- a/libavcodec/qtrle.c
++++ b/libavcodec/qtrle.c
+@@ -561,6 +561,12 @@
+             return ret;
+     }
+ 
++    /* These stateful decoders do not derive random-access flags themselves.
++     * Preserve the container's key flag without treating delta frames as keys. */
++    s->frame->flags &= ~AV_FRAME_FLAG_KEY;
++    if (avpkt->flags & AV_PKT_FLAG_KEY)
++        s->frame->flags |= AV_FRAME_FLAG_KEY;
++
+     if ((ret = av_frame_ref(rframe, s->frame)) < 0)
+         return ret;
+     *got_frame      = 1;
+--- a/libavcodec/smc.c
++++ b/libavcodec/smc.c
+@@ -452,6 +452,12 @@
+         return ret;
+ 
+     *got_frame      = 1;
++    /* These stateful decoders do not derive random-access flags themselves.
++     * Preserve the container's key flag without treating delta frames as keys. */
++    s->frame->flags &= ~AV_FRAME_FLAG_KEY;
++    if (avpkt->flags & AV_PKT_FLAG_KEY)
++        s->frame->flags |= AV_FRAME_FLAG_KEY;
++
+     if ((ret = av_frame_ref(rframe, s->frame)) < 0)
+         return ret;
+ 
+--- a/libavcodec/rpza.c
++++ b/libavcodec/rpza.c
+@@ -108,6 +108,7 @@
+ 
+     if ((ret = ff_reget_buffer(s->avctx, s->frame, 0)) < 0)
+         return ret;
++    s->frame->flags |= AV_FRAME_FLAG_KEY;
+     pixels = (uint16_t *)s->frame->data[0];
+     stride = s->frame->linesize[0] / 2;
+     row_inc = stride - 4;
+@@ -137,6 +138,7 @@
+ 
+         /* Skip blocks */
+         case 0x80:
++            s->frame->flags &= ~AV_FRAME_FLAG_KEY;
+             while (n_blocks--) {
+                 CHECK_BLOCK();
+                 ADVANCE_BLOCK();
+@@ -236,6 +238,9 @@
+         } /* Opcode switch */
+     }
+ 
++    if (total_blocks)
++        s->frame->flags &= ~AV_FRAME_FLAG_KEY;
++
+     return 0;
+ }
+ 

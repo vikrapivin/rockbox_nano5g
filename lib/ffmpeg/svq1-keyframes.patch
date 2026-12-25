@@ -1,0 +1,15 @@
+--- a/libavcodec/svq1dec.c
++++ b/libavcodec/svq1dec.c
+@@ -565,6 +565,12 @@
+         return AVERROR_INVALIDDATA;
+     }
+ 
++    /* Export the bitstream's random-access classification to frame users. */
++    if (frame->pict_type == AV_PICTURE_TYPE_I)
++        frame->flags |= AV_FRAME_FLAG_KEY;
++    else
++        frame->flags &= ~AV_FRAME_FLAG_KEY;
++
+     if (frame->pict_type == AV_PICTURE_TYPE_I) {
+         /* unknown fields */
+         if (s->frame_code == 0x50 || s->frame_code == 0x60) {

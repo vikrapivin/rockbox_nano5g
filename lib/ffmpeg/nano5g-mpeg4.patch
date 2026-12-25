@@ -1,0 +1,80 @@
+# Copyright (C) 2026 Viktor Krapivin
+# SPDX-License-Identifier: GPL-2.0-or-later
+# GNU GPL version 2 or (at your option) later. WITHOUT ANY WARRANTY.
+# Original FFmpeg source notices remain unchanged.
+--- a/libavcodec/mpegvideo.h
++++ b/libavcodec/mpegvideo.h
+@@ -552,6 +552,13 @@
+     int noise_reduction;
+ 
+     int intra_penalty;
++
++    /* Rockbox nano5g optional picture accelerator (MPEG-4 Part 2 / H.263).
++     * after=0: called once the picture header is parsed and the frame is
++     * set up; > 0 means the picture was decoded and software skips the
++     * macroblock layer. after=1: observes the completed software picture. */
++    int (*nano5g_decode)(struct MpegEncContext *, void *opaque, int after);
++    void *nano5g_opaque;
+ } MpegEncContext;
+ 
+ 
+--- a/libavcodec/mpeg4videodec.h
++++ b/libavcodec/mpeg4videodec.h
+@@ -90,6 +90,10 @@
+     // 0 = DCT, 1 = DPCM top to bottom scan, -1 = DPCM bottom to top scan
+     int dpcm_direction;
+     int16_t dpcm_macroblock[3][256];
++
++    /* Rockbox nano5g: VOP header fields the accelerator needs as coded. */
++    int nano5g_time_increment;
++    int nano5g_intra_dc_vlc_thr;
+ } Mpeg4DecContext;
+ 
+ int ff_mpeg4_decode_picture_header(Mpeg4DecContext *ctx, GetBitContext *gb,
+--- a/libavcodec/mpeg4videodec.c
++++ b/libavcodec/mpeg4videodec.c
+@@ -3144,6 +3144,7 @@
+         time_increment = get_bits1(gb);        // FIXME investigate further
+     else
+         time_increment = get_bits(gb, ctx->time_increment_bits);
++    ctx->nano5g_time_increment = time_increment;
+ 
+     if (s->pict_type != AV_PICTURE_TYPE_B) {
+         s->last_time_base = s->time_base;
+@@ -3243,6 +3244,7 @@
+             av_log(s->avctx, AV_LOG_ERROR, "Header truncated\n");
+             return AVERROR_INVALIDDATA;
+         }
++        ctx->nano5g_intra_dc_vlc_thr = show_bits(gb, 3);
+         ctx->intra_dc_threshold = ff_mpeg4_dc_threshold[get_bits(gb, 3)];
+         if (!s->progressive_sequence) {
+             s->top_field_first = get_bits1(gb);
+--- a/libavcodec/h263dec.c
++++ b/libavcodec/h263dec.c
+@@ -618,6 +618,17 @@
+     s->mb_x = 0;
+     s->mb_y = 0;
+ 
++    /* > 0: decoded by the accelerator; < 0: picture cannot be shown */
++    if (s->nano5g_decode && (ret = s->nano5g_decode(s, s->nano5g_opaque, 0))) {
++        if (ret < 0)
++            return AVERROR_INVALIDDATA;
++        if (CONFIG_ERROR_RESILIENCE)
++            ff_er_add_slice(&s->er, 0, 0, s->mb_width - 1, s->mb_height - 1,
++                            ER_MB_END);
++        s->mb_y = s->mb_height;
++        goto frame_end;
++    }
++
+     slice_ret = decode_slice(s);
+     while (s->mb_y < s->mb_height) {
+         if (s->msmpeg4_version != MSMP4_UNUSED) {
+@@ -646,6 +657,8 @@
+             s->er.error_status_table[s->mb_num - 1] = ER_MB_ERROR;
+ 
+     av_assert1(s->bitstream_buffer_size == 0);
++    if (s->nano5g_decode)
++        s->nano5g_decode(s, s->nano5g_opaque, 1);
+ frame_end:
+     if (!s->studio_profile)
+         ff_er_frame_end(&s->er, NULL);

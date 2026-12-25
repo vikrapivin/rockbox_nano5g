@@ -685,6 +685,9 @@ void audiohw_set_stereo_width(int val);
 
 #ifdef HAVE_SPEAKER
 void audiohw_enable_speaker(bool on);
+#ifdef IPOD_NANO5G
+void audiohw_set_speaker_mode(int mode);
+#endif
 #endif /* HAVE_SPEAKER */
 
 /**

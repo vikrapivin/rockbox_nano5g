@@ -70,3 +70,12 @@ pluginlib_touchscreen.c
 #endif
 
 mul_id3.c
+
+#if defined(HAVE_CAMERA) && defined(HAVE_RECORDING)
+camera_record.c
+camera_photo.c
+#endif
+
+#ifdef IPOD_NANO5G
+gles_rockbox.c
+#endif

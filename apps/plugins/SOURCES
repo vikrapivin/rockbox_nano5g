@@ -195,12 +195,22 @@ speedread.c
 
 #if (LCD_WIDTH > 138)
 invadrox.c
+#ifndef IPOD_NANO5G /* no board bitmaps for 240x376 yet */
 superdom.c
+#endif
 #endif
 
 #endif /* LCD_DEPTH > 1 */
 
 
+
+#ifdef HAVE_CAMERA
+photo.c
+#ifdef IPOD_NANO5G
+camera_play.c
+nanovideo.c
+#endif
+#endif
 
 #ifdef HAVE_TEST_PLUGINS /* enable in advanced build options */
 test_boost.c
@@ -236,3 +246,13 @@ test_touchscreen.c
 test_usb.c
 test_viewports.c
 #endif /* HAVE_TEST_PLUGINS */
+
+#ifdef IPOD_NANO5G
+nano5g_rsrc.c
+tiltmaze.c
+gpu_swarm.c
+gpu_vortex.c
+gpu_shardfall.c
+gles_demo.c
+gles2_demo.c
+#endif

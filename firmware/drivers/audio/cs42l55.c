@@ -56,6 +56,32 @@ static void audiohw_mute(bool mute)
     else cscodec_setbits(PLAYCTL, PLAYCTL_MSTAMUTE | PLAYCTL_MSTBMUTE, 0);
 }
 
+#ifdef IPOD_NANO5G
+/* The compatible register map does not imply the classic's hidden-register
+ * setup. These are the nano 5G iPod OS mode 1/4 and playback-route sequences.
+ * Keep outputs quiet until postinit. */
+static bool builtin_input;
+
+void audiohw_select_builtin_mic(bool enable)
+{
+    builtin_input = enable;
+}
+
+static void nano5g_playback_route(void)
+{
+    cscodec_setbits(HPFCTL, 0xa0, 0);
+    cscodec_setbits(PWRCTL1, 0xee, 0xee);
+    cscodec_write(PWRCTL2, 0xaf);
+    cscodec_write(PGAACTL, 0x20);
+    cscodec_write(PGABCTL, 0x20);
+    cscodec_setbits(ADCCTL, 0x30, 0);
+    cscodec_setbits(ALHMUX, 0x0f, 0);
+    cscodec_setbits(AMIXACTL, 0x80, 0x80);
+    cscodec_setbits(AMIXBCTL, 0x80, 0x80);
+    cscodec_setbits(PLAYCTL, 0x80, 0x80);
+}
+#endif
+
 void audiohw_preinit(void)
 {
     cscodec_power(true);
@@ -68,6 +94,32 @@ void audiohw_preinit(void)
     treble = 0;
     active_dsp_modules = 0;
 
+#ifdef IPOD_NANO5G
+    cscodec_write(PWRCTL2, 0xaf);
+    cscodec_setbits(CLKCTL1, 0x20, 0x20);
+    cscodec_setbits(CLKCTL1, 0x0e, 0);
+    cscodec_setbits(CLKCTL1, 0xc0, 0);
+    cscodec_setbits(MISCCTL, 0x1c, 0x0c);
+    cscodec_setbits(PLAYCTL, 0x80, 0x80);
+    cscodec_setbits(CLKCTL2, 0xc0, 0xc0);
+
+    cscodec_setbits(CLKCTL1, 1, 0);
+    cscodec_write(HPACTL, 0xc4);
+    cscodec_write(HPBCTL, 0xc4);
+    cscodec_write(LINEACTL, 0xc4);
+    cscodec_write(LINEBCTL, 0xc4);
+    cscodec_setbits(MISCCTL, 0x10, 0x10);
+    cscodec_setbits(PWRCTL1, 1, 0);
+    cscodec_write(HPACTL, 0x44);
+    cscodec_write(HPBCTL, 0x44);
+    cscodec_write(LINEACTL, 0x44);
+    cscodec_write(LINEBCTL, 0x44);
+    sleep((HZ * 240 + 999) / 1000);
+    cscodec_setbits(MISCCTL, 0x10, 0);
+    cscodec_setbits(CLKCTL2, 0xc0, 0xc0);
+    nano5g_playback_route();
+    audiohw_mute(true);
+#else
     /* Ask Cirrus or maybe Apple what the hell this means */
     cscodec_write(HIDDENCTL, HIDDENCTL_UNLOCK);
     cscodec_write(HIDDEN2E, HIDDEN2E_DEFAULT);
@@ -102,16 +154,23 @@ void audiohw_preinit(void)
     cscodec_write(LINEBCTL, LINEBCTL_LINEBMUTE);
     cscodec_write(PWRCTL1, PWRCTL1_PDN_CHRG | PWRCTL1_PDN_ADCA
                          | PWRCTL1_PDN_ADCB);
+#endif
 }
 
 void audiohw_postinit(void)
 {
+#ifdef IPOD_NANO5G
+    /* The sound layer has already applied the user's volume; do not
+     * overwrite it with 0 dB when enabling playback. */
+    audiohw_mute(false);
+#else
     cscodec_write(HPACTL, 0);
     cscodec_write(HPBCTL, 0);
     cscodec_write(LINEACTL, 0);
     cscodec_write(LINEBCTL, 0);
     cscodec_write(CLSHCTL, CLSHCTL_ADPTPWR_SIGNAL);
     audiohw_mute(false);
+#endif
 }
 
 void audiohw_set_volume(int vol_l, int vol_r)
@@ -215,6 +274,19 @@ void audiohw_set_prescaler(int value)
 /* Nice shutdown of CS42L55 codec */
 void audiohw_close(void)
 {
+#ifdef IPOD_NANO5G
+    audiohw_mute(true);
+    cscodec_setbits(HPACTL, 0x80, 0x80);
+    cscodec_setbits(HPBCTL, 0x80, 0x80);
+    cscodec_setbits(LINEACTL, 0x80, 0x80);
+    cscodec_setbits(LINEBCTL, 0x80, 0x80);
+    cscodec_setbits(PWRCTL1, 1, 1);
+    cscodec_setbits(CLKCTL1, 1, 1);
+    udelay(1000);
+    cscodec_reset(true);
+    cscodec_clock(false);
+    cscodec_power(false);
+#else
     audiohw_mute(true);
     cscodec_write(HPACTL, HPACTL_HPAMUTE);
     cscodec_write(HPBCTL, HPBCTL_HPBMUTE);
@@ -225,20 +297,30 @@ void audiohw_close(void)
     cscodec_reset(true);
     cscodec_clock(false);
     cscodec_power(false);
+#endif
 }
 
 /* Note: Disable output before calling this function */
+static void write_sample_rate(unsigned char rate)
+{
+#ifdef IPOD_NANO5G
+    cscodec_setbits(CLKCTL2, 0x1f, rate);
+#else
+    cscodec_write(CLKCTL2, rate);
+#endif
+}
+
 void audiohw_set_frequency(int fsel)
 {
-    if (fsel == HW_FREQ_8) cscodec_write(CLKCTL2, CLKCTL2_8000HZ);
-    else if (fsel == HW_FREQ_11) cscodec_write(CLKCTL2, CLKCTL2_11025HZ);
-    else if (fsel == HW_FREQ_12) cscodec_write(CLKCTL2, CLKCTL2_12000HZ);
-    else if (fsel == HW_FREQ_16) cscodec_write(CLKCTL2, CLKCTL2_16000HZ);
-    else if (fsel == HW_FREQ_22) cscodec_write(CLKCTL2, CLKCTL2_22050HZ);
-    else if (fsel == HW_FREQ_24) cscodec_write(CLKCTL2, CLKCTL2_24000HZ);
-    else if (fsel == HW_FREQ_32) cscodec_write(CLKCTL2, CLKCTL2_32000HZ);
-    else if (fsel == HW_FREQ_44) cscodec_write(CLKCTL2, CLKCTL2_44100HZ);
-    else if (fsel == HW_FREQ_48) cscodec_write(CLKCTL2, CLKCTL2_48000HZ);
+    if (fsel == HW_FREQ_8) write_sample_rate(CLKCTL2_8000HZ);
+    else if (fsel == HW_FREQ_11) write_sample_rate(CLKCTL2_11025HZ);
+    else if (fsel == HW_FREQ_12) write_sample_rate(CLKCTL2_12000HZ);
+    else if (fsel == HW_FREQ_16) write_sample_rate(CLKCTL2_16000HZ);
+    else if (fsel == HW_FREQ_22) write_sample_rate(CLKCTL2_22050HZ);
+    else if (fsel == HW_FREQ_24) write_sample_rate(CLKCTL2_24000HZ);
+    else if (fsel == HW_FREQ_32) write_sample_rate(CLKCTL2_32000HZ);
+    else if (fsel == HW_FREQ_44) write_sample_rate(CLKCTL2_44100HZ);
+    else if (fsel == HW_FREQ_48) write_sample_rate(CLKCTL2_48000HZ);
 }
 
 #ifdef HAVE_RECORDING
@@ -253,6 +335,25 @@ void audiohw_set_frequency(int fsel)
 
 void audiohw_enable_recording(bool source_mic)
 {
+#ifdef IPOD_NANO5G
+    audiohw_speaker_recording(true);
+    if (source_mic && builtin_input) {
+        /* The iPod OS default local input: selector 2, route a01.
+         * ADC B is swapped into the left PCM slot. Headset/line-in below
+         * retain their existing separate setup. */
+        cscodec_setbits(HPFCTL, 0xac, 0x84);
+        cscodec_setbits(PWRCTL1, 0xee, 0x42);
+        cscodec_write(PGAACTL, 0x20);
+        cscodec_write(PGABCTL, 0x5f);
+        cscodec_setbits(ADCCTL, 0x33, 0x30);
+        cscodec_setbits(ALHMUX, 0x0f, 0);
+        cscodec_setbits(AMIXACTL, 0x80, 0x80);
+        cscodec_setbits(AMIXBCTL, 0x80, 0x80);
+        cscodec_setbits(PLAYCTL, 0x80, 0x80);
+        sleep((HZ * 400 + 999) / 1000);
+        return;
+    }
+#endif
     /* mute ADCs */
     cscodec_write(ADCCTL, ADCCTL_ADCAMUTE | ADCCTL_ADCBMUTE);
 
@@ -306,6 +407,10 @@ void audiohw_enable_recording(bool source_mic)
 
 void audiohw_disable_recording(void)
 {
+#ifdef IPOD_NANO5G
+    nano5g_playback_route();
+    audiohw_speaker_recording(false);
+#else
     /* reset used registers to default values */
     cscodec_write(PGAACTL, 0);
     cscodec_write(PGABCTL, 0);
@@ -316,10 +421,18 @@ void audiohw_disable_recording(void)
     /* power-down ADC section */
     cscodec_write(PWRCTL1, PWRCTL1_PDN_CHRG |
                         PWRCTL1_PDN_ADCA | PWRCTL1_PDN_ADCB);
+#endif
 }
 
 void audiohw_set_recvol(int left, int right, int type)
 {
+#ifdef IPOD_NANO5G
+    if (builtin_input && type == AUDIO_GAIN_MIC) {
+        cscodec_write(ADCBATT, left);
+        cscodec_write(ADCAATT, left);
+        return;
+    }
+#endif
 #ifndef MONO_MIC
     (void) type;
 #else

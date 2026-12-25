@@ -107,7 +107,7 @@ void usage(void)
            "\t                   ip6g, rk27, clzp, zxf2, zxf3, fuz+, e370, e360,\n"
            "\t                   zxfi, zmoz, zen, zenv, zxfs, e450, e460,\n"
            "\t                   e470, e580, a10, a20, a860, s750, e350, xdx3,\n"
-           "\t                   nn3g, nn4g)\n");
+           "\t                   nn3g, nn4g, nn5g)\n");
     printf("\nNo option results in nothing being done.\n");
 
     exit(1);
@@ -347,6 +347,8 @@ int main (int argc, char** argv)
             modelnum = 126;
         else if (!strcmp(&argv[1][5], "e150")) /* Iriver e150 */
             modelnum = 128;
+        else if (!strcmp(&argv[1][5], "nn5g")) /* iPod Nano 5th Gen */
+            modelnum = 134;
         else {
             fprintf(stderr, "unsupported model: %s\n", &argv[1][5]);
             return 2;

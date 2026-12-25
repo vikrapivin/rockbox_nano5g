@@ -7,6 +7,9 @@ device:
   - iPod Classic 6G
   - iPod Nano 3G
 
+It also restores an iPod Nano 5G with Apple's firmware (see "iPod Nano 5G
+restore" below).
+
 Nano 3G support is currently limited to 4GB units with the tested Hynix
 A514D3AD NAND configuration. The installer cannot identify the NAND while
 the device is in DFU mode; see the Rockbox manual's Nano 3G installation
@@ -25,6 +28,11 @@ Usage
             --mkdfu-inst <bootloader.ipod> <outfile.dfu> [--single]
             --mkdfu-uninst <platform> <outfile.dfu>
             --mkdfu-raw <filename.bin> <outfile.dfu>
+            --n5g-restore [<firmware.ipsw>] [--from-step <n>] [-d <dev>]
+                          [--wtf <file>] [--firmware-dfu <file>]
+                          [--firmware <file>] [--bootloader <file>]
+                          [--rockbox-build-dir <dir>]
+            --n5g-download <dir>
 
 Commands:
   --bl-inst    Install file <bootloader.ipod> into an iPod device
@@ -157,6 +165,56 @@ Command line install:
 
   - On Windows, use 'mks5lboot' or 'mks5lboot.exe' instead of './mks5lboot'.
 
+
+
+iPod Nano 5G restore
+--------------------
+
+  mks5lboot --n5g-restore [<firmware.ipsw>] [--from-step <n>] [-d <dev>]
+                          [--wtf <file>] [--firmware-dfu <file>]
+                          [--firmware <file>] [--bootloader <file>]
+                          [--rockbox-build-dir <dir>]
+  mks5lboot --n5g-download <dir>
+
+Restores an iPod Nano 5G with Apple's firmware without iTunes (Linux only,
+run as root). <firmware.ipsw> is a Nano 5G firmware, for example
+iPod_1.0.2_34A20020.ipsw. The two recovery images the restore needs are
+downloaded from Apple (plain HTTP): x12310000_Recovery.ipsw holds
+WTF.x1231.RELEASE.dfu, x12460000_Recovery.ipsw holds Apple's restore
+firmware FIRMWARE.x1246.RELEASE.dfu. Each download must match the SHA-256
+of Apple's file, built into the tool, or the restore stops before the iPod
+is touched. --wtf and --firmware-dfu give either file by hand instead, as
+the recovery .ipsw or as the .dfu inside it; a file given by hand is used
+as it is, without a hash check. Only the steps that run need their file:
+--from-step 2 needs no WTF, --from-step 3 neither recovery file.
+
+--firmware and --bootloader give Firmware.MSE and the boot loader by hand
+(plain files, or the .ipsw that holds them) instead of those in
+<firmware.ipsw>; with both, <firmware.ipsw> can be left out.
+
+--rockbox-build-dir <dir> copies the contents of <dir>, for example the
+.rockbox folder of an unpacked rockbox.zip, to .rockbox on the new FAT32
+partition: the partition is mounted (vfat) after the format, the files are
+copied and it is unmounted before the eject. This needs root.
+
+--n5g-download <dir> only downloads and checks the two recovery .ipsw and
+saves them, and the .dfu file in each, to <dir>.
+
+  1. The iPod in DFU mode (05ac:1231) receives WTF and reconnects in WTF
+     mode (05ac:1246).
+  2. WTF receives the restore firmware, which shows the flash as a USB disk
+     (05ac:1265).
+  3. On that disk: the flash is repartitioned, Firmware.MSE is written to
+     the hidden firmware partition and N33.bootloader.release.rb3 to the
+     NAND boot area, the data partition is formatted FAT32 and the eject
+     reboots the iPod into the new firmware.
+
+Everything on the iPod is lost, including a Rockbox bootloader. Put the iPod
+in DFU mode first: hold the Hold switch on and off, then press and hold
+SELECT+MENU for about 12 seconds with the cable connected. --from-step 2
+starts with the iPod already in WTF mode, --from-step 3 with the restore
+firmware running; -d names its disk (/dev/sdX) instead of waiting for it.
+Unmount the iPod's volumes if the desktop mounts them in step 3.
 
 
 Dual-Boot

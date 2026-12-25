@@ -82,6 +82,10 @@ mpegplayer
 h264_player
 #endif
 
+#ifdef IPOD_NANO5G
+nanovideo
+#endif
+
 /* Lua needs at least 160 KB to work in */
 #if PLUGIN_BUFFER_SIZE >= 0x80000
 lua

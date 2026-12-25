@@ -28,6 +28,28 @@
 const unsigned short battery_level_disksafe = 3500;
 const unsigned short battery_level_shutoff = 3300;
 
+#ifdef IPOD_NANO5G
+/* Nano 5G iPod OS: 15 ADC thresholds with a lookup, conversion and level
+ * scaling. The stock level
+ * uses the same thresholds on and off external power. Rockbox supplies
+ * its filtered voltage here; changing charger state must not change the
+ * voltage/percentage relationship. No per-device fitted curve is used. */
+int battery_level_from_voltage(int millivolts)
+{
+    static const unsigned short thresholds[] = {
+        542, 557, 581, 590, 600, 607, 620, 628,
+        643, 660, 685, 707, 733, 756, 790
+    };
+    if (millivolts < 0)
+        return -1;
+    unsigned int level = 0;
+    while (level < sizeof(thresholds) / sizeof(thresholds[0]) &&
+           millivolts >= 2500 + thresholds[level] * 2000 / 1023)
+        level++;
+    /* The iPod OS returns 0..256; express that result as a Rockbox percentage. */
+    return (level * 256 / 15) * 100 / 256;
+}
+#else
 /* voltages (millivolt) of 0%, 10%, ... 100% when charging disabled */
 const unsigned short percent_to_volt_discharge[11] =
 {
@@ -41,6 +63,7 @@ const unsigned short percent_to_volt_charge[11] =
     3700, 3820, 3900, 3950, 3990, 4030, 4070, 4120, 4170, 4190, 4200
 };
 #endif /* CONFIG_CHARGING */
+#endif /* IPOD_NANO5G */
 
 /* Returns battery voltage from ADC [millivolts] */
 int _battery_voltage(void)

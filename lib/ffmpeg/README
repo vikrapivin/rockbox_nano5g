@@ -1,0 +1,174 @@
+FFmpeg 7.1.5, unmodified upstream release source
+https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
+SHA-256 de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f
+
+The archive retains the upstream source, CREDITS, LICENSE.md and all copyright
+and license notices. The selected components are LGPL version 2.1 or later.
+COPYING.LGPLv2.1 is also provided outside the archive. No GPL-only or nonfree
+FFmpeg components are enabled. The Rockbox integration is GPL-2.0-or-later.
+
+apps/plugins/nanovideo/nanovideo.make verifies and extracts this archive locally; no network access is
+needed. The local transform-limit.patch caps transform plans at 16384 points
+and removes unused larger FFT tables (saving about 16 MiB of static RAM).
+Both public and recursive plan requests go through the bound. This exceeds
+the selected audio decoders' requirements. Original notices remain intact.
+It builds decoding libraries only, with ARMv6 integer assembly and
+software floating point. VFP/NEON, threading, network access, URL protocols,
+encoders and upstream hardware backends are disabled. Custom IO accesses only the
+file opened by Rockbox. The plugin's bounded heap replaces newlib allocation.
+
+Dependencies: make, a C compiler, and for the target build an
+ARM EABI GCC toolchain with newlib (including libm and nosys.specs). Header and
+library configuration are separate from Rockbox's freestanding libc headers.
+
+The local nano5g-decoder.patch adds a private slice callback. The Rockbox
+adapter uses the nano5g AVC decoder for progressive single-slice 8-bit
+Baseline I/P pictures up to 640x480, comparing the first I/P pictures with
+software before selecting it. Other formats and failures use software.
+New callback/adapter code: Copyright (C) 2026 Viktor Krapivin, GPL version 2
+or later. Original upstream notices remain. The encoder firmware is not a
+decoder. Hardware pixel layout and playback speed require device validation.
+
+The local nano5g-armv6-*.patch files add ARMv6 media-instruction (no NEON, no
+Thumb-2) versions of H.264 decoding kernels that FFmpeg only provides for NEON:
+h264qpel (quarter-pel luma motion compensation, 16x16 and 8x8) and h264dsp
+(deblocking loop filters, luma and chroma, normal and intra edges; weighted
+prediction; 4x4 inverse transforms and DC adds) and h264chroma (bilinear chroma
+motion compensation, 8 and 4 wide). They are selected
+under have_armv6() for 8-bit content and are bit-exact with the C functions they
+replace. LGPL version 2.1 or later, Copyright (C) 2026 Viktor Krapivin.
+
+The player also enables software HEVC, MPEG-4 Part 2, MPEG-1/2, MJPEG, Theora,
+VP6/VP6F/VP6A, VP8/VP9, AV1 (dav1d), WMV1/2/3, VC-1 and Microsoft MPEG-4
+variants. ASF demuxing is enabled for WMV/ASF. Audio: AAC (fixed-point
+preferred), MP2/MP3, PCM (16/24/32-bit integer and 32-bit float), ADPCM
+(IMA QuickTime/WAV, Microsoft, SWF), Vorbis, Opus, FLAC, ALAC, AC-3
+(fixed-point preferred), E-AC-3, DTS, TrueHD/MLP and WMA (v1/v2, Pro,
+Lossless). Vorbis/Opus/WMA may still incur software floating-point costs on
+this CPU. Additional demuxers include Ogg, elementary MPEG video, raw H.264,
+raw HEVC and IVF (VP8, VP9, AV1). No universal real-time claim is made.
+
+Saved player settings include a display frame-rate cap (0 = source),
+keyframe-only mode and audio-only mode. The cap avoids conversion/display;
+reference pictures still decode. Keyframe mode uses decoder discard support
+(and VP6/VP9/AV1/FFV1 key-packet filtering). Audio-only skips video packets. Audio samples
+and timestamps are retained in every mode; changing modes applies next open.
+
+The extract_extradata bitstream filter is enabled so demux probing retains
+in-band parameter sets for decoder initialization and seeking. Its
+default retains those headers in packets. No encoder or transcoding is used.
+
+vc1-parser-headers.patch initializes a fresh VC-1 parser from container codec
+headers after seeking. Without them, frame types can be misclassified and
+predictive frames can be treated as independent. The original codec/header
+parsers and notices remain intact. The retained extradata is unescaped into
+the same bounded header window already used for in-band parser headers.
+
+Native AV1 uses the pinned dav1d decoder in lib/dav1d. It is built locally
+before configuring FFmpeg; pkg-config is restricted to that local library.
+The extra static archive is linked with the decoding libraries. Both 8-bit
+and high-bit-depth C paths are enabled without ARMv7/NEON/VFP assembly.
+The single-owner port rejects extra threads and uses the normal bounded heap.
+Its upstream BSD notice is included in docs/LICENSES and the firmware archive.
+
+AV1 keyframe-only mode filters non-key packets because this FFmpeg wrapper
+sets dav1d's discard mode at decoder initialization, not on runtime changes.
+Frame-rate caps still avoid rendering; ordinary reference decoding remains.
+
+DTS (dca) and E-AC-3 decoders are enabled, with the dca parser for stream
+framing. Native playback selects AV_CODEC_FLAG_BITEXACT for DTS to use the
+upstream fixed-point core synthesis path on soft-float ARM. Lossless DTS-HD
+extensions remain enabled. E-AC-3 uses the upstream floating-point decoder;
+this build does not relabel the AC-3 fixed decoder as E-AC-3. Raw audio
+DTS/AC-3 demuxers are not part of the native video container selection.
+
+aac-latm-fixed.patch lets the LATM decoder honor request_sample_fmt=S32P
+using the existing AAC fixed-point initialization and DSP. FLTP remains the
+default, including stream probing; no parser or transform algorithm changes.
+The native core requests integer LATM for probed LC, HE-AAC and HE-AACv2
+profiles. Unknown/other profiles retain the original floating-point path.
+Ordinary AAC selection is unchanged. This does not add support for LATM's
+unsupported multiple-program/layer configurations or fixed-point USAC.
+
+TrueHD and MLP use the upstream integer decoder and ARMv5TE/ARMv6 DSP.
+Native playback and stream probing request an authored stereo substream,
+when available, to avoid decoding the surround extension. Otherwise the
+existing integer resampler mixes the full presentation to stereo.
+truehd-single-substream.patch retains the declared channel layout for older
+single-substream surround encoders (including FFmpeg 5.1). Without it, those
+files fail channel assignment in the 7.1.5 decoder. Upstream notices remain.
+This enables container audio, not raw TrueHD/MLP demuxers, Atmos object
+rendering, or audio beyond the existing 8-channel/96 kHz limits.
+
+Native legacy container playback additionally enables FLV1/Sorenson Spark,
+H.263+, SVQ1/SVQ3, IMA QuickTime/WAV, Microsoft and SWF ADPCM, 24/32-bit
+signed PCM and 32-bit float PCM (little/big endian). H.263 was already pulled
+in by MPEG-4. These video formats use software decoding. Container demuxing
+uses the pinned local zlib decompressor for compressed MOV headers and MKV
+track content; SVQ3 can also use it for compressed watermark headers.
+The native heap, pixel, packet and audio bounds continue to apply.
+
+VP6/VP6F/VP6A software decoders support progressive video in enabled
+containers. Interlaced VP6 is unsupported upstream; the EA demuxer is not
+enabled. The opaque RGB565 player requests skip_alpha for VP6A and filters
+non-key VP6 packets in keyframe-only mode. Transparency compositing remains
+unimplemented. These choices preserve existing opaque/keyframe output while
+avoiding decoder work the selected presentation mode cannot use.
+
+Lossless software video includes FFV1, HuffYUV, FFVHuff and Ut Video in the
+enabled containers. FFV1 keyframe-only mode filters non-key packets because
+its decoder ignores frame discard; key packets reset its coding state.
+Ordinary playback still decodes every picture. Lossless reconstruction does
+not imply lossless display: the screen conversion/scaling remains RGB565.
+The existing decoded-pixel, allocation and packet bounds apply, and large
+lossless sources can exceed available memory or real-time CPU throughput.
+Alpha compositing and HDR tone mapping remain unimplemented.
+
+Native legacy video also includes Cinepak, Microsoft Video 1, Microsoft RLE,
+QuickTime Animation (QTRLE), Apple Video (RPZA) and QuickTime Graphics (SMC).
+These use software decoding and retain reference/codebook/palette state.
+Frame caps avoid rendering; keyframe mode displays key pictures while
+retaining decoder state. They do not use independent-packet cap skipping.
+
+The local legacy-keyframes.patch carries container key flags into four
+otherwise unmarked decoders. Cinepak keeps its own bitstream classification.
+RPZA classifies complete independent block streams, since some encoders mark
+delta packets as keys. Its seeks scan progressively earlier windows for a
+real refresh picture; catch-up also rejects packets containing skipped blocks.
+The local palette-seek.patch reissues MOV palettes after seeking and restores
+AVI palettes from the header plus preceding palette-change chunks. Paletted
+AVI seeks scan chunk headers with constant memory and interrupt checks; long
+files can make seeking slower. Other AVI streams retain indexed seeking.
+Alpha compositing is not added.
+
+Audio-priority keyframe catch-up retains the latest full palette carried by
+a skipped delta packet. The next submitted picture receives that map unless
+it carries a newer one. Seeking clears the retained map before replay; this
+keeps color changes consistent while dropping pictures to protect audio.
+
+SVQ1 keyframe-only mode uses the decoder's I/P classification. The local
+svq1-keyframes.patch exports that classification as AV_FRAME_FLAG_KEY; the
+upstream decoder already discards non-key pictures, but previously the player
+discarded its unmarked I pictures too. Full playback and audio are unchanged.
+
+The local rgb565-armv6-unroll.patch specializes the two-row RGB565 output
+loop for ARMv6 with GCC 8 or later. An eight-pair unroll reduces the
+instruction count while retaining the upstream interpolation, lookup tables,
+dithering and odd-width tail. Rows narrower than 16 pixels retain the
+original kernel. Other output callbacks and non-ARM builds are unchanged.
+Only the RGB565-family callback is specialized to limit code growth; globally
+unrolling the output templates costs substantially more executable space.
+
+The local vp9-armv6.patch adds ARMv6 SIMD (no NEON) versions of the 8-bit VP9
+loop filters (all 16 entry points) and 8-tap motion compensation (h, v, hv;
+put and avg; all sizes and filter sets). Unaligned destinations fall back to
+the C functions; bilinear/scaled MC and intra prediction stay in C. The local
+nano5g-vp9-itxfm.patch adds 8-bit inverse transforms (4x4 to 32x32) that skip the
+coefficients known to be zero from the end-of-block position; the output is
+identical to the template's; the lossless transform stays in C.
+The local hevc-armv6.patch adds an ARMv6 layer for 8-bit HEVC: SAO edge/band
+filters, the pel copy family and vertical qpel in assembly, plus ARM-tuned C
+for qpel h/hv, epel and the 8x8/16x16/32x32 inverse transforms. Unsupported
+shapes use the C functions; 10-bit HEVC is not accelerated. Both are
+bit-exact with the C functions they replace. LGPL version 2.1 or later,
+Copyright (C) 2026 Viktor Krapivin.

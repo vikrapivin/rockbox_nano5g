@@ -474,6 +474,11 @@ sub buildzip {
         find(find_copyfile(qr/.*\.codec/, abs_path("$temp_dir/codecs/")), 'lib/rbcodec/codecs');
     }
 
+    # nano5g encoder-core program for the camera
+    # (firmware/target/arm/s5l8702/ipodnano5g/venc, built as nano5g-venc.bin).
+    if (-e "nano5g-venc.bin") {
+        glob_copy("nano5g-venc.bin", "$temp_dir/codecs/");
+    }
     # remove directory again if no codec was copied
     rmdir("$temp_dir/codecs");
 
@@ -495,6 +500,13 @@ sub buildzip {
     if(-e "$ROOT/apps/plugins/picross") {
         glob_mkdir("$temp_dir/rocks/games/.picross");
         glob_copy("$ROOT/apps/plugins/picross/*.picross", "$temp_dir/rocks/games/.picross/");
+    }
+
+    #tilt maze levels and their format description (nano 5G)
+    if($modelname =~ /ipodnano5g/ && -e "$ROOT/apps/plugins/tiltmaze/levels") {
+        glob_mkdir("$temp_dir/rocks/games/tiltmaze");
+        glob_mkdir("$temp_dir/rocks/games/tiltmaze/levels");
+        glob_copy("$ROOT/apps/plugins/tiltmaze/levels/*", "$temp_dir/rocks/games/tiltmaze/levels/");
     }
 
     # exclude entries for the image file types not supported by the imageviewer for the target.
@@ -646,6 +658,24 @@ sub buildzip {
          "sample.icons"
         )) {
         copy("$ROOT/docs/$_", "$temp_dir/docs/$_");
+    }
+
+    # The nano5g default must work without installing a separate font pack.
+    if ($modelname =~ /ipodnano5g/) {
+        glob_mkdir("$temp_dir/fonts");
+        system("$ROOT/tools/convbdf", "-f", "-o", "$temp_dir/fonts/16-GNU-Unifont.fnt",
+               "$ROOT/fonts/16-GNU-Unifont.bdf") == 0 or die "Unicode font conversion failed";
+        copy("$ROOT/fonts/Unifont-LICENSE.txt", "$temp_dir/fonts/Unifont-LICENSE.txt") or die $!;
+        copy("$ROOT/fonts/Unifont-NOTICE.txt", "$temp_dir/fonts/Unifont-NOTICE.txt") or die $!;
+        if (-e "$temp_dir/rocks/viewers/nanovideo.ovl") {
+            # Also expose the same launcher in Applications. File associations
+            # continue using the viewer; both share one overlay and settings.
+            copy("$temp_dir/rocks/viewers/nanovideo.rock",
+                 "$temp_dir/rocks/apps/nanovideo.rock");
+            copy("$ROOT/lib/ffmpeg/COPYING.LGPLv2.1", "$temp_dir/docs/FFmpeg-LICENSE.txt") or die $!;
+            copy("$ROOT/lib/ffmpeg/README", "$temp_dir/docs/FFmpeg-NOTICE.txt") or die $!;
+            copy("$ROOT/lib/ffmpeg/NEWLIB-LICENSES.txt", "$temp_dir/docs/newlib-LICENSES.txt") or die $!;
+        }
     }
 
     # Now do the WPS dance

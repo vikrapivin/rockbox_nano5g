@@ -1,0 +1,787 @@
+diff -ruN a/libavcodec/arm/Makefile b/libavcodec/arm/Makefile
+--- a/libavcodec/arm/Makefile	2026-11-16 06:38:47.626356011 +0000
++++ b/libavcodec/arm/Makefile	2026-11-16 06:38:48.135356011 +0000
+@@ -45,7 +45,8 @@
+ OBJS-$(CONFIG_VP6_DECODER)             += arm/vp6dsp_init_arm.o
+ OBJS-$(CONFIG_VP9_DECODER)             += arm/vp9dsp_init_10bpp_arm.o   \
+                                           arm/vp9dsp_init_12bpp_arm.o   \
+-                                          arm/vp9dsp_init_arm.o
++                                          arm/vp9dsp_init_arm.o         \
++                                          arm/vp9itxfm_sparse.o
+ 
+ 
+ # ARMv5 optimizations
+diff -ruN a/libavcodec/arm/vp9dsp_init_arm.c b/libavcodec/arm/vp9dsp_init_arm.c
+--- a/libavcodec/arm/vp9dsp_init_arm.c	2026-11-16 06:38:47.626356011 +0000
++++ b/libavcodec/arm/vp9dsp_init_arm.c	2026-11-16 06:38:48.135356011 +0000
+@@ -26,6 +26,7 @@
+ #include "libavutil/arm/cpu.h"
+ #include "libavcodec/vp9dsp.h"
+ #include "vp9dsp_init.h"
++#include "vp9itxfm_sparse.h"
+ 
+ #define declare_fpel(type, sz)                                          \
+ void ff_vp9_##type##sz##_neon(uint8_t *dst, ptrdiff_t dst_stride,       \
+@@ -253,6 +254,7 @@
+     } else if (bpp != 8)
+         return;
+ 
++    ff_vp9dsp_itxfm_sparse_init(dsp);
+     vp9dsp_mc_init_arm(dsp);
+     vp9dsp_loopfilter_init_arm(dsp);
+     vp9dsp_itxfm_init_arm(dsp);
+diff -ruN a/libavcodec/arm/vp9itxfm_sparse.c b/libavcodec/arm/vp9itxfm_sparse.c
+--- a/libavcodec/arm/vp9itxfm_sparse.c	1970-01-01 00:00:00.000000000 +0000
++++ b/libavcodec/arm/vp9itxfm_sparse.c	2026-11-16 07:13:26.891364000 +0000
+@@ -0,0 +1,721 @@
++/*
++ * VP9 inverse transforms that skip known-zero coefficients
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * Same arithmetic as vp9dsp_template.c (8 bits per pixel), output identical
++ * (4x4 to 32x32; the lossless Walsh-Hadamard transform stays in the template).
++ * Coefficients after the end-of-block position in scan order are zero, so the
++ * first eob scan positions bound the nonzero rows (R) and columns (C) of the
++ * block. The column pass runs only over the first C columns with the inputs
++ * from row R on known zero; the row pass then has only C nonzero inputs.
++ * A product with a known-zero input contributes exactly 0 to the integer
++ * sums, so leaving it out does not change any result.
++ * A DC-only block adds one value to every pixel; with ARMv6 SIMD that is a
++ * saturating byte add or subtract on aligned words.
++ */
++
++#include <stdint.h>
++#include <string.h>
++#if defined(__ARM_FEATURE_SIMD32)
++#include <arm_acle.h>
++#endif
++
++#include "libavutil/attributes.h"
++#include "libavutil/common.h"
++#include "libavutil/intreadwrite.h"
++#include "libavcodec/vp9data.h"
++#include "libavcodec/vp9dsp.h"
++#include "vp9itxfm_sparse.h"
++
++#define dctcoef int16_t
++#define dctint  int
++
++/* Multipliers in registers: the compiler would otherwise expand most of
++ * these products into chains of four or five shifts and adds; a multiply
++ * instruction gives the same 32-bit product. K keeps the template's signed
++ * constants signed, KU its unsigned ones unsigned. */
++#define K(c)  ({ int k_ = (c);      __asm__ ("" : "+r"(k_)); k_; })
++#define KU(c) ({ unsigned k_ = (c); __asm__ ("" : "+r"(k_)); k_; })
++
++/* n: number of leading inputs that may be nonzero (compile-time constant) */
++#define IN(x) ((x) < n ? (dctint) in[(x) * stride] : 0)
++
++static av_always_inline void idct4_1d(const dctcoef *in, ptrdiff_t stride,
++                                      dctcoef *out, int n)
++{
++    dctint t0, t1, t2, t3;
++
++    t0 = ((IN(0) + IN(2)) * K(11585) + (1 << 13)) >> 14;
++    t1 = ((IN(0) - IN(2)) * K(11585) + (1 << 13)) >> 14;
++    t2 = (IN(1) *  K(6270) - IN(3) * K(15137) + (1 << 13)) >> 14;
++    t3 = (IN(1) * K(15137) + IN(3) *  K(6270) + (1 << 13)) >> 14;
++
++    out[0] = t0 + t3;
++    out[1] = t1 + t2;
++    out[2] = t1 - t2;
++    out[3] = t0 - t3;
++}
++
++static av_always_inline void iadst4_1d(const dctcoef *in, ptrdiff_t stride,
++                                       dctcoef *out, int n)
++{
++    dctint t0, t1, t2, t3;
++
++    t0 =  K(5283) * IN(0) + K(15212) * IN(2) +  K(9929) * IN(3);
++    t1 =  K(9929) * IN(0) -  K(5283) * IN(2) - K(15212) * IN(3);
++    t2 = K(13377) * (IN(0) - IN(2) + IN(3));
++    t3 = K(13377) * IN(1);
++
++    out[0] = (t0 + t3      + (1 << 13)) >> 14;
++    out[1] = (t1 + t3      + (1 << 13)) >> 14;
++    out[2] = (t2           + (1 << 13)) >> 14;
++    out[3] = (t0 + t1 - t3 + (1 << 13)) >> 14;
++}
++
++
++static av_always_inline void idct8_1d(const dctcoef *in, ptrdiff_t stride,
++                                      dctcoef *out, int n)
++{
++    dctint t0, t0a, t1, t1a, t2, t2a, t3, t3a, t4, t4a, t5, t5a, t6, t6a, t7, t7a;
++
++    t0a = ((IN(0) + IN(4)) * K(11585) + (1 << 13)) >> 14;
++    t1a = ((IN(0) - IN(4)) * K(11585) + (1 << 13)) >> 14;
++    t2a = (IN(2) *  K(6270) - IN(6) * K(15137) + (1 << 13)) >> 14;
++    t3a = (IN(2) * K(15137) + IN(6) *  K(6270) + (1 << 13)) >> 14;
++    t4a = (IN(1) *  K(3196) - IN(7) * K(16069) + (1 << 13)) >> 14;
++    t5a = (IN(5) * K(13623) - IN(3) *  K(9102) + (1 << 13)) >> 14;
++    t6a = (IN(5) *  K(9102) + IN(3) * K(13623) + (1 << 13)) >> 14;
++    t7a = (IN(1) * K(16069) + IN(7) *  K(3196) + (1 << 13)) >> 14;
++
++    t0  = t0a + t3a;
++    t1  = t1a + t2a;
++    t2  = t1a - t2a;
++    t3  = t0a - t3a;
++    t4  = t4a + t5a;
++    t5a = t4a - t5a;
++    t7  = t7a + t6a;
++    t6a = t7a - t6a;
++
++    t5  = ((t6a - t5a) * K(11585) + (1 << 13)) >> 14;
++    t6  = ((t6a + t5a) * K(11585) + (1 << 13)) >> 14;
++
++    out[0] = t0 + t7;
++    out[1] = t1 + t6;
++    out[2] = t2 + t5;
++    out[3] = t3 + t4;
++    out[4] = t3 - t4;
++    out[5] = t2 - t5;
++    out[6] = t1 - t6;
++    out[7] = t0 - t7;
++}
++
++static av_always_inline void iadst8_1d(const dctcoef *in, ptrdiff_t stride,
++                                       dctcoef *out, int n)
++{
++    dctint t0, t0a, t1, t1a, t2, t2a, t3, t3a, t4, t4a, t5, t5a, t6, t6a, t7, t7a;
++
++    t0a = K(16305) * IN(7) +  K(1606) * IN(0);
++    t1a =  K(1606) * IN(7) - K(16305) * IN(0);
++    t2a = K(14449) * IN(5) +  K(7723) * IN(2);
++    t3a =  K(7723) * IN(5) - K(14449) * IN(2);
++    t4a = K(10394) * IN(3) + K(12665) * IN(4);
++    t5a = K(12665) * IN(3) - K(10394) * IN(4);
++    t6a =  K(4756) * IN(1) + K(15679) * IN(6);
++    t7a = K(15679) * IN(1) -  K(4756) * IN(6);
++
++    t0 = (t0a + t4a + (1 << 13)) >> 14;
++    t1 = (t1a + t5a + (1 << 13)) >> 14;
++    t2 = (t2a + t6a + (1 << 13)) >> 14;
++    t3 = (t3a + t7a + (1 << 13)) >> 14;
++    t4 = (t0a - t4a + (1 << 13)) >> 14;
++    t5 = (t1a - t5a + (1 << 13)) >> 14;
++    t6 = (t2a - t6a + (1 << 13)) >> 14;
++    t7 = (t3a - t7a + (1 << 13)) >> 14;
++
++    t4a = KU(15137) * t4 +  KU(6270) * t5;
++    t5a =  KU(6270) * t4 - KU(15137) * t5;
++    t6a = KU(15137) * t7 -  KU(6270) * t6;
++    t7a =  KU(6270) * t7 + KU(15137) * t6;
++
++    out[0] =   t0 + t2;
++    out[7] = -(t1 + t3);
++    t2     =   t0 - t2;
++    t3     =   t1 - t3;
++
++    out[1] = -((dctint)((1U << 13) + t4a + t6a) >> 14);
++    out[6] =   (dctint)((1U << 13) + t5a + t7a) >> 14;
++    t6     =   (dctint)((1U << 13) + t4a - t6a) >> 14;
++    t7     =   (dctint)((1U << 13) + t5a - t7a) >> 14;
++
++    out[3] = -((dctint)((t2 + t3) * KU(11585) + (1 << 13)) >> 14);
++    out[4] =   (dctint)((t2 - t3) * KU(11585) + (1 << 13)) >> 14;
++    out[2] =   (dctint)((t6 + t7) * KU(11585) + (1 << 13)) >> 14;
++    out[5] = -((dctint)((t6 - t7) * KU(11585) + (1 << 13)) >> 14);
++}
++
++
++static av_always_inline void idct16_1d(const dctcoef *in, ptrdiff_t stride,
++                                       dctcoef *out, int n)
++{
++    dctint t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15;
++    dctint t0a, t1a, t2a, t3a, t4a, t5a, t6a, t7a;
++    dctint t8a, t9a, t10a, t11a, t12a, t13a, t14a, t15a;
++
++    t0a  = (dctint)((IN(0) + IN(8)) * KU(11585) + (1 << 13)) >> 14;
++    t1a  = (dctint)((IN(0) - IN(8)) * KU(11585) + (1 << 13)) >> 14;
++    t2a  = (dctint)(IN(4)  *  KU(6270) - IN(12) * KU(15137) + (1 << 13)) >> 14;
++    t3a  = (dctint)(IN(4)  * KU(15137) + IN(12) *  KU(6270) + (1 << 13)) >> 14;
++    t4a  = (dctint)(IN(2)  *  KU(3196) - IN(14) * KU(16069) + (1 << 13)) >> 14;
++    t7a  = (dctint)(IN(2)  * KU(16069) + IN(14) *  KU(3196) + (1 << 13)) >> 14;
++    t5a  = (dctint)(IN(10) * KU(13623) - IN(6)  *  KU(9102) + (1 << 13)) >> 14;
++    t6a  = (dctint)(IN(10) *  KU(9102) + IN(6)  * KU(13623) + (1 << 13)) >> 14;
++    t8a  = (dctint)(IN(1)  *  KU(1606) - IN(15) * KU(16305) + (1 << 13)) >> 14;
++    t15a = (dctint)(IN(1)  * KU(16305) + IN(15) *  KU(1606) + (1 << 13)) >> 14;
++    t9a  = (dctint)(IN(9)  * KU(12665) - IN(7)  * KU(10394) + (1 << 13)) >> 14;
++    t14a = (dctint)(IN(9)  * KU(10394) + IN(7)  * KU(12665) + (1 << 13)) >> 14;
++    t10a = (dctint)(IN(5)  *  KU(7723) - IN(11) * KU(14449) + (1 << 13)) >> 14;
++    t13a = (dctint)(IN(5)  * KU(14449) + IN(11) *  KU(7723) + (1 << 13)) >> 14;
++    t11a = (dctint)(IN(13) * KU(15679) - IN(3)  *  KU(4756) + (1 << 13)) >> 14;
++    t12a = (dctint)(IN(13) *  KU(4756) + IN(3)  * KU(15679) + (1 << 13)) >> 14;
++
++    t0  = t0a  + t3a;
++    t1  = t1a  + t2a;
++    t2  = t1a  - t2a;
++    t3  = t0a  - t3a;
++    t4  = t4a  + t5a;
++    t5  = t4a  - t5a;
++    t6  = t7a  - t6a;
++    t7  = t7a  + t6a;
++    t8  = t8a  + t9a;
++    t9  = t8a  - t9a;
++    t10 = t11a - t10a;
++    t11 = t11a + t10a;
++    t12 = t12a + t13a;
++    t13 = t12a - t13a;
++    t14 = t15a - t14a;
++    t15 = t15a + t14a;
++
++    t5a  = (dctint)((t6 - t5) * KU(11585) + (1 << 13)) >> 14;
++    t6a  = (dctint)((t6 + t5) * KU(11585) + (1 << 13)) >> 14;
++    t9a  = (dctint)(  t14 *  KU(6270) - t9  * KU(15137)  + (1 << 13)) >> 14;
++    t14a = (dctint)(  t14 * KU(15137) + t9  *  KU(6270)  + (1 << 13)) >> 14;
++    t10a = (dctint)(-(t13 * KU(15137) + t10 *  KU(6270)) + (1 << 13)) >> 14;
++    t13a = (dctint)(  t13 *  KU(6270) - t10 * KU(15137)  + (1 << 13)) >> 14;
++
++    t0a  = t0   + t7;
++    t1a  = t1   + t6a;
++    t2a  = t2   + t5a;
++    t3a  = t3   + t4;
++    t4   = t3   - t4;
++    t5   = t2   - t5a;
++    t6   = t1   - t6a;
++    t7   = t0   - t7;
++    t8a  = t8   + t11;
++    t9   = t9a  + t10a;
++    t10  = t9a  - t10a;
++    t11a = t8   - t11;
++    t12a = t15  - t12;
++    t13  = t14a - t13a;
++    t14  = t14a + t13a;
++    t15a = t15  + t12;
++
++    t10a = (dctint)((t13  - t10)  * KU(11585) + (1 << 13)) >> 14;
++    t13a = (dctint)((t13  + t10)  * KU(11585) + (1 << 13)) >> 14;
++    t11  = (dctint)((t12a - t11a) * KU(11585) + (1 << 13)) >> 14;
++    t12  = (dctint)((t12a + t11a) * KU(11585) + (1 << 13)) >> 14;
++
++    out[ 0] = t0a + t15a;
++    out[ 1] = t1a + t14;
++    out[ 2] = t2a + t13a;
++    out[ 3] = t3a + t12;
++    out[ 4] = t4  + t11;
++    out[ 5] = t5  + t10a;
++    out[ 6] = t6  + t9;
++    out[ 7] = t7  + t8a;
++    out[ 8] = t7  - t8a;
++    out[ 9] = t6  - t9;
++    out[10] = t5  - t10a;
++    out[11] = t4  - t11;
++    out[12] = t3a - t12;
++    out[13] = t2a - t13a;
++    out[14] = t1a - t14;
++    out[15] = t0a - t15a;
++}
++
++static av_always_inline void iadst16_1d(const dctcoef *in, ptrdiff_t stride,
++                                        dctcoef *out, int n)
++{
++    dctint t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15;
++    dctint t0a, t1a, t2a, t3a, t4a, t5a, t6a, t7a;
++    dctint t8a, t9a, t10a, t11a, t12a, t13a, t14a, t15a;
++
++    t0  = IN(15) * KU(16364) + IN(0)  *   KU(804);
++    t1  = IN(15) *   KU(804) - IN(0)  * KU(16364);
++    t2  = IN(13) * KU(15893) + IN(2)  *  KU(3981);
++    t3  = IN(13) *  KU(3981) - IN(2)  * KU(15893);
++    t4  = IN(11) * KU(14811) + IN(4)  *  KU(7005);
++    t5  = IN(11) *  KU(7005) - IN(4)  * KU(14811);
++    t6  = IN(9)  * KU(13160) + IN(6)  *  KU(9760);
++    t7  = IN(9)  *  KU(9760) - IN(6)  * KU(13160);
++    t8  = IN(7)  * KU(11003) + IN(8)  * KU(12140);
++    t9  = IN(7)  * KU(12140) - IN(8)  * KU(11003);
++    t10 = IN(5)  *  KU(8423) + IN(10) * KU(14053);
++    t11 = IN(5)  * KU(14053) - IN(10) *  KU(8423);
++    t12 = IN(3)  *  KU(5520) + IN(12) * KU(15426);
++    t13 = IN(3)  * KU(15426) - IN(12) *  KU(5520);
++    t14 = IN(1)  *  KU(2404) + IN(14) * KU(16207);
++    t15 = IN(1)  * KU(16207) - IN(14) *  KU(2404);
++
++    t0a  = (dctint)((1U << 13) + t0 + t8 ) >> 14;
++    t1a  = (dctint)((1U << 13) + t1 + t9 ) >> 14;
++    t2a  = (dctint)((1U << 13) + t2 + t10) >> 14;
++    t3a  = (dctint)((1U << 13) + t3 + t11) >> 14;
++    t4a  = (dctint)((1U << 13) + t4 + t12) >> 14;
++    t5a  = (dctint)((1U << 13) + t5 + t13) >> 14;
++    t6a  = (dctint)((1U << 13) + t6 + t14) >> 14;
++    t7a  = (dctint)((1U << 13) + t7 + t15) >> 14;
++    t8a  = (dctint)((1U << 13) + t0 - t8 ) >> 14;
++    t9a  = (dctint)((1U << 13) + t1 - t9 ) >> 14;
++    t10a = (dctint)((1U << 13) + t2 - t10) >> 14;
++    t11a = (dctint)((1U << 13) + t3 - t11) >> 14;
++    t12a = (dctint)((1U << 13) + t4 - t12) >> 14;
++    t13a = (dctint)((1U << 13) + t5 - t13) >> 14;
++    t14a = (dctint)((1U << 13) + t6 - t14) >> 14;
++    t15a = (dctint)((1U << 13) + t7 - t15) >> 14;
++
++    t8   = t8a  * KU(16069) + t9a  *  KU(3196);
++    t9   = t8a  *  KU(3196) - t9a  * KU(16069);
++    t10  = t10a *  KU(9102) + t11a * KU(13623);
++    t11  = t10a * KU(13623) - t11a *  KU(9102);
++    t12  = t13a * KU(16069) - t12a *  KU(3196);
++    t13  = t13a *  KU(3196) + t12a * KU(16069);
++    t14  = t15a *  KU(9102) - t14a * KU(13623);
++    t15  = t15a * KU(13623) + t14a *  KU(9102);
++
++    t0   = t0a + t4a;
++    t1   = t1a + t5a;
++    t2   = t2a + t6a;
++    t3   = t3a + t7a;
++    t4   = t0a - t4a;
++    t5   = t1a - t5a;
++    t6   = t2a - t6a;
++    t7   = t3a - t7a;
++    t8a  = (dctint)((1U << 13) + t8  + t12) >> 14;
++    t9a  = (dctint)((1U << 13) + t9  + t13) >> 14;
++    t10a = (dctint)((1U << 13) + t10 + t14) >> 14;
++    t11a = (dctint)((1U << 13) + t11 + t15) >> 14;
++    t12a = (dctint)((1U << 13) + t8  - t12) >> 14;
++    t13a = (dctint)((1U << 13) + t9  - t13) >> 14;
++    t14a = (dctint)((1U << 13) + t10 - t14) >> 14;
++    t15a = (dctint)((1U << 13) + t11 - t15) >> 14;
++
++    t4a  = t4 * KU(15137) + t5 *  KU(6270);
++    t5a  = t4 *  KU(6270) - t5 * KU(15137);
++    t6a  = t7 * KU(15137) - t6 *  KU(6270);
++    t7a  = t7 *  KU(6270) + t6 * KU(15137);
++    t12  = t12a * KU(15137) + t13a *  KU(6270);
++    t13  = t12a *  KU(6270) - t13a * KU(15137);
++    t14  = t15a * KU(15137) - t14a *  KU(6270);
++    t15  = t15a *  KU(6270) + t14a * KU(15137);
++
++    out[ 0] =   t0 + t2;
++    out[15] = -(t1 + t3);
++    t2a     =   t0 - t2;
++    t3a     =   t1 - t3;
++    out[ 3] = -((dctint)((1U << 13) + t4a + t6a) >> 14);
++    out[12] =   (dctint)((1U << 13) + t5a + t7a) >> 14;
++    t6      =   (dctint)((1U << 13) + t4a - t6a) >> 14;
++    t7      =   (dctint)((1U << 13) + t5a - t7a) >> 14;
++    out[ 1] = -(t8a + t10a);
++    out[14] =   t9a + t11a;
++    t10     =   t8a - t10a;
++    t11     =   t9a - t11a;
++    out[ 2] =   (dctint)((1U << 13) + t12 + t14) >> 14;
++    out[13] = -((dctint)((1U << 13) + t13 + t15) >> 14);
++    t14a    =   (dctint)((1U << 13) + t12 - t14) >> 14;
++    t15a    =   (dctint)((1U << 13) + t13 - t15) >> 14;
++
++    out[ 7] = (dctint)(-(t2a  + t3a)  * KU(11585)  + (1 << 13)) >> 14;
++    out[ 8] = (dctint)( (t2a  - t3a)  * KU(11585)  + (1 << 13)) >> 14;
++    out[ 4] = (dctint)( (t7   + t6)   * KU(11585)  + (1 << 13)) >> 14;
++    out[11] = (dctint)( (t7   - t6)   * KU(11585)  + (1 << 13)) >> 14;
++    out[ 6] = (dctint)( (t11  + t10)  * KU(11585)  + (1 << 13)) >> 14;
++    out[ 9] = (dctint)( (t11  - t10)  * KU(11585)  + (1 << 13)) >> 14;
++    out[ 5] = (dctint)(-(t14a + t15a) * KU(11585)  + (1 << 13)) >> 14;
++    out[10] = (dctint)( (t14a - t15a) * KU(11585)  + (1 << 13)) >> 14;
++}
++
++
++static av_always_inline void idct32_1d(const dctcoef *in, ptrdiff_t stride,
++                                       dctcoef *out, int n)
++{
++    dctint t0a  = (dctint)((IN(0) + IN(16)) * KU(11585)         + (1 << 13)) >> 14;
++    dctint t1a  = (dctint)((IN(0) - IN(16)) * KU(11585)         + (1 << 13)) >> 14;
++    dctint t2a  = (dctint)(IN( 8) *  KU(6270) - IN(24) * KU(15137) + (1 << 13)) >> 14;
++    dctint t3a  = (dctint)(IN( 8) * KU(15137) + IN(24) *  KU(6270) + (1 << 13)) >> 14;
++    dctint t4a  = (dctint)(IN( 4) *  KU(3196) - IN(28) * KU(16069) + (1 << 13)) >> 14;
++    dctint t7a  = (dctint)(IN( 4) * KU(16069) + IN(28) *  KU(3196) + (1 << 13)) >> 14;
++    dctint t5a  = (dctint)(IN(20) * KU(13623) - IN(12) *  KU(9102) + (1 << 13)) >> 14;
++    dctint t6a  = (dctint)(IN(20) *  KU(9102) + IN(12) * KU(13623) + (1 << 13)) >> 14;
++    dctint t8a  = (dctint)(IN( 2) *  KU(1606) - IN(30) * KU(16305) + (1 << 13)) >> 14;
++    dctint t15a = (dctint)(IN( 2) * KU(16305) + IN(30) *  KU(1606) + (1 << 13)) >> 14;
++    dctint t9a  = (dctint)(IN(18) * KU(12665) - IN(14) * KU(10394) + (1 << 13)) >> 14;
++    dctint t14a = (dctint)(IN(18) * KU(10394) + IN(14) * KU(12665) + (1 << 13)) >> 14;
++    dctint t10a = (dctint)(IN(10) *  KU(7723) - IN(22) * KU(14449) + (1 << 13)) >> 14;
++    dctint t13a = (dctint)(IN(10) * KU(14449) + IN(22) *  KU(7723) + (1 << 13)) >> 14;
++    dctint t11a = (dctint)(IN(26) * KU(15679) - IN( 6) *  KU(4756) + (1 << 13)) >> 14;
++    dctint t12a = (dctint)(IN(26) *  KU(4756) + IN( 6) * KU(15679) + (1 << 13)) >> 14;
++    dctint t16a = (dctint)(IN( 1) *   KU(804) - IN(31) * KU(16364) + (1 << 13)) >> 14;
++    dctint t31a = (dctint)(IN( 1) * KU(16364) + IN(31) *   KU(804) + (1 << 13)) >> 14;
++    dctint t17a = (dctint)(IN(17) * KU(12140) - IN(15) * KU(11003) + (1 << 13)) >> 14;
++    dctint t30a = (dctint)(IN(17) * KU(11003) + IN(15) * KU(12140) + (1 << 13)) >> 14;
++    dctint t18a = (dctint)(IN( 9) *  KU(7005) - IN(23) * KU(14811) + (1 << 13)) >> 14;
++    dctint t29a = (dctint)(IN( 9) * KU(14811) + IN(23) *  KU(7005) + (1 << 13)) >> 14;
++    dctint t19a = (dctint)(IN(25) * KU(15426) - IN( 7) *  KU(5520) + (1 << 13)) >> 14;
++    dctint t28a = (dctint)(IN(25) *  KU(5520) + IN( 7) * KU(15426) + (1 << 13)) >> 14;
++    dctint t20a = (dctint)(IN( 5) *  KU(3981) - IN(27) * KU(15893) + (1 << 13)) >> 14;
++    dctint t27a = (dctint)(IN( 5) * KU(15893) + IN(27) *  KU(3981) + (1 << 13)) >> 14;
++    dctint t21a = (dctint)(IN(21) * KU(14053) - IN(11) *  KU(8423) + (1 << 13)) >> 14;
++    dctint t26a = (dctint)(IN(21) *  KU(8423) + IN(11) * KU(14053) + (1 << 13)) >> 14;
++    dctint t22a = (dctint)(IN(13) *  KU(9760) - IN(19) * KU(13160) + (1 << 13)) >> 14;
++    dctint t25a = (dctint)(IN(13) * KU(13160) + IN(19) *  KU(9760) + (1 << 13)) >> 14;
++    dctint t23a = (dctint)(IN(29) * KU(16207) - IN( 3) *  KU(2404) + (1 << 13)) >> 14;
++    dctint t24a = (dctint)(IN(29) *  KU(2404) + IN( 3) * KU(16207) + (1 << 13)) >> 14;
++
++    dctint t0  = t0a  + t3a;
++    dctint t1  = t1a  + t2a;
++    dctint t2  = t1a  - t2a;
++    dctint t3  = t0a  - t3a;
++    dctint t4  = t4a  + t5a;
++    dctint t5  = t4a  - t5a;
++    dctint t6  = t7a  - t6a;
++    dctint t7  = t7a  + t6a;
++    dctint t8  = t8a  + t9a;
++    dctint t9  = t8a  - t9a;
++    dctint t10 = t11a - t10a;
++    dctint t11 = t11a + t10a;
++    dctint t12 = t12a + t13a;
++    dctint t13 = t12a - t13a;
++    dctint t14 = t15a - t14a;
++    dctint t15 = t15a + t14a;
++    dctint t16 = t16a + t17a;
++    dctint t17 = t16a - t17a;
++    dctint t18 = t19a - t18a;
++    dctint t19 = t19a + t18a;
++    dctint t20 = t20a + t21a;
++    dctint t21 = t20a - t21a;
++    dctint t22 = t23a - t22a;
++    dctint t23 = t23a + t22a;
++    dctint t24 = t24a + t25a;
++    dctint t25 = t24a - t25a;
++    dctint t26 = t27a - t26a;
++    dctint t27 = t27a + t26a;
++    dctint t28 = t28a + t29a;
++    dctint t29 = t28a - t29a;
++    dctint t30 = t31a - t30a;
++    dctint t31 = t31a + t30a;
++
++    t5a  = (dctint)((t6 - t5) * KU(11585)             + (1 << 13)) >> 14;
++    t6a  = (dctint)((t6 + t5) * KU(11585)             + (1 << 13)) >> 14;
++    t9a  = (dctint)(  t14 *  KU(6270) - t9  * KU(15137)  + (1 << 13)) >> 14;
++    t14a = (dctint)(  t14 * KU(15137) + t9  *  KU(6270)  + (1 << 13)) >> 14;
++    t10a = (dctint)(-(t13 * KU(15137) + t10 *  KU(6270)) + (1 << 13)) >> 14;
++    t13a = (dctint)(  t13 *  KU(6270) - t10 * KU(15137)  + (1 << 13)) >> 14;
++    t17a = (dctint)(  t30 *  KU(3196) - t17 * KU(16069)  + (1 << 13)) >> 14;
++    t30a = (dctint)(  t30 * KU(16069) + t17 *  KU(3196)  + (1 << 13)) >> 14;
++    t18a = (dctint)(-(t29 * KU(16069) + t18 *  KU(3196)) + (1 << 13)) >> 14;
++    t29a = (dctint)(  t29 *  KU(3196) - t18 * KU(16069)  + (1 << 13)) >> 14;
++    t21a = (dctint)(  t26 * KU(13623) - t21 *  KU(9102)  + (1 << 13)) >> 14;
++    t26a = (dctint)(  t26 *  KU(9102) + t21 * KU(13623)  + (1 << 13)) >> 14;
++    t22a = (dctint)(-(t25 *  KU(9102) + t22 * KU(13623)) + (1 << 13)) >> 14;
++    t25a = (dctint)(  t25 * KU(13623) - t22 *  KU(9102)  + (1 << 13)) >> 14;
++
++    t0a  = t0   + t7;
++    t1a  = t1   + t6a;
++    t2a  = t2   + t5a;
++    t3a  = t3   + t4;
++    t4a  = t3   - t4;
++    t5   = t2   - t5a;
++    t6   = t1   - t6a;
++    t7a  = t0   - t7;
++    t8a  = t8   + t11;
++    t9   = t9a  + t10a;
++    t10  = t9a  - t10a;
++    t11a = t8   - t11;
++    t12a = t15  - t12;
++    t13  = t14a - t13a;
++    t14  = t14a + t13a;
++    t15a = t15  + t12;
++    t16a = t16  + t19;
++    t17  = t17a + t18a;
++    t18  = t17a - t18a;
++    t19a = t16  - t19;
++    t20a = t23  - t20;
++    t21  = t22a - t21a;
++    t22  = t22a + t21a;
++    t23a = t23  + t20;
++    t24a = t24  + t27;
++    t25  = t25a + t26a;
++    t26  = t25a - t26a;
++    t27a = t24  - t27;
++    t28a = t31  - t28;
++    t29  = t30a - t29a;
++    t30  = t30a + t29a;
++    t31a = t31  + t28;
++
++    t10a = (dctint)((t13  - t10)  * KU(11585)           + (1 << 13)) >> 14;
++    t13a = (dctint)((t13  + t10)  * KU(11585)           + (1 << 13)) >> 14;
++    t11  = (dctint)((t12a - t11a) * KU(11585)           + (1 << 13)) >> 14;
++    t12  = (dctint)((t12a + t11a) * KU(11585)           + (1 << 13)) >> 14;
++    t18a = (dctint)(  t29  *  KU(6270) - t18  * KU(15137)  + (1 << 13)) >> 14;
++    t29a = (dctint)(  t29  * KU(15137) + t18  *  KU(6270)  + (1 << 13)) >> 14;
++    t19  = (dctint)(  t28a *  KU(6270) - t19a * KU(15137)  + (1 << 13)) >> 14;
++    t28  = (dctint)(  t28a * KU(15137) + t19a *  KU(6270)  + (1 << 13)) >> 14;
++    t20  = (dctint)(-(t27a * KU(15137) + t20a *  KU(6270)) + (1 << 13)) >> 14;
++    t27  = (dctint)(  t27a *  KU(6270) - t20a * KU(15137)  + (1 << 13)) >> 14;
++    t21a = (dctint)(-(t26  * KU(15137) + t21  *  KU(6270)) + (1 << 13)) >> 14;
++    t26a = (dctint)(  t26  *  KU(6270) - t21  * KU(15137)  + (1 << 13)) >> 14;
++
++    t0   = t0a + t15a;
++    t1   = t1a + t14;
++    t2   = t2a + t13a;
++    t3   = t3a + t12;
++    t4   = t4a + t11;
++    t5a  = t5  + t10a;
++    t6a  = t6  + t9;
++    t7   = t7a + t8a;
++    t8   = t7a - t8a;
++    t9a  = t6  - t9;
++    t10  = t5  - t10a;
++    t11a = t4a - t11;
++    t12a = t3a - t12;
++    t13  = t2a - t13a;
++    t14a = t1a - t14;
++    t15  = t0a - t15a;
++    t16  = t16a + t23a;
++    t17a = t17  + t22;
++    t18  = t18a + t21a;
++    t19a = t19  + t20;
++    t20a = t19  - t20;
++    t21  = t18a - t21a;
++    t22a = t17  - t22;
++    t23  = t16a - t23a;
++    t24  = t31a - t24a;
++    t25a = t30  - t25;
++    t26  = t29a - t26a;
++    t27a = t28  - t27;
++    t28a = t28  + t27;
++    t29  = t29a + t26a;
++    t30a = t30  + t25;
++    t31  = t31a + t24a;
++
++    t20  = (dctint)((t27a - t20a) * KU(11585) + (1 << 13)) >> 14;
++    t27  = (dctint)((t27a + t20a) * KU(11585) + (1 << 13)) >> 14;
++    t21a = (dctint)((t26  - t21 ) * KU(11585) + (1 << 13)) >> 14;
++    t26a = (dctint)((t26  + t21 ) * KU(11585) + (1 << 13)) >> 14;
++    t22  = (dctint)((t25a - t22a) * KU(11585) + (1 << 13)) >> 14;
++    t25  = (dctint)((t25a + t22a) * KU(11585) + (1 << 13)) >> 14;
++    t23a = (dctint)((t24  - t23 ) * KU(11585) + (1 << 13)) >> 14;
++    t24a = (dctint)((t24  + t23 ) * KU(11585) + (1 << 13)) >> 14;
++
++    out[ 0] = t0   + t31;
++    out[ 1] = t1   + t30a;
++    out[ 2] = t2   + t29;
++    out[ 3] = t3   + t28a;
++    out[ 4] = t4   + t27;
++    out[ 5] = t5a  + t26a;
++    out[ 6] = t6a  + t25;
++    out[ 7] = t7   + t24a;
++    out[ 8] = t8   + t23a;
++    out[ 9] = t9a  + t22;
++    out[10] = t10  + t21a;
++    out[11] = t11a + t20;
++    out[12] = t12a + t19a;
++    out[13] = t13  + t18;
++    out[14] = t14a + t17a;
++    out[15] = t15  + t16;
++    out[16] = t15  - t16;
++    out[17] = t14a - t17a;
++    out[18] = t13  - t18;
++    out[19] = t12a - t19a;
++    out[20] = t11a - t20;
++    out[21] = t10  - t21a;
++    out[22] = t9a  - t22;
++    out[23] = t8   - t23a;
++    out[24] = t7   - t24a;
++    out[25] = t6a  - t25;
++    out[26] = t5a  - t26a;
++    out[27] = t4   - t27;
++    out[28] = t3   - t28a;
++    out[29] = t2   - t29;
++    out[30] = t1   - t30a;
++    out[31] = t0   - t31;
++}
++
++#undef IN
++
++#define ONED(type, sz, nn)                                                  \
++static void type##sz##_n##nn(const int16_t *in, ptrdiff_t stride,           \
++                             int16_t *out)                                  \
++{                                                                           \
++    type##sz##_1d(in, stride, out, nn);                                     \
++}
++
++/* 4-point transforms: inlined into their (constant) callers */
++#define ONED_INLINE(type, sz, nn)                                           \
++static av_always_inline void type##sz##_n##nn(const int16_t *in,            \
++                                              ptrdiff_t stride,             \
++                                              int16_t *out)                 \
++{                                                                           \
++    type##sz##_1d(in, stride, out, nn);                                     \
++}
++
++typedef void (*oned_fn)(const int16_t *in, ptrdiff_t stride, int16_t *out);
++
++ONED_INLINE(idct, 4, 4) ONED_INLINE(iadst, 4, 4)
++ONED(idct,  8, 4)  ONED(idct,  8, 8)
++ONED(iadst, 8, 4)  ONED(iadst, 8, 8)
++ONED(idct,  16, 4) ONED(idct,  16, 8) ONED(idct,  16, 16)
++ONED(iadst, 16, 4) ONED(iadst, 16, 8) ONED(iadst, 16, 16)
++ONED(idct,  32, 4) ONED(idct,  32, 8) ONED(idct,  32, 16) ONED(idct, 32, 32)
++
++static const oned_fn idct4_fn[]   = { idct4_n4 };
++static const oned_fn iadst4_fn[]  = { iadst4_n4 };
++static const oned_fn idct8_fn[]   = { idct8_n4,   idct8_n8 };
++static const oned_fn iadst8_fn[]  = { iadst8_n4,  iadst8_n8 };
++static const oned_fn idct16_fn[]  = { idct16_n4,  idct16_n8,  idct16_n16 };
++static const oned_fn iadst16_fn[] = { iadst16_n4, iadst16_n8, iadst16_n16 };
++static const oned_fn idct32_fn[]  = { idct32_n4,  idct32_n8,  idct32_n16, idct32_n32 };
++
++/* per eob: row class << 4 | column class; class k means 4 << k entries */
++static const uint8_t nz4[4 * 4 + 1];   /* 4x4: every eob is class 0 */
++static uint8_t nz8[4][8 * 8 + 1], nz16[4][16 * 16 + 1], nz32[32 * 32 + 1];
++
++static av_always_inline void
++itxfm_sparse(uint8_t *dst, ptrdiff_t stride, int16_t *block, int eob,
++             int sz, int bits, int dconly, uint8_t cls,
++             const oned_fn *fa, const oned_fn *fb)
++{
++    int16_t tmp[32 * 32], out[32];
++    int i, j, nr, nc;
++
++    if (dconly && eob == 1) {
++        const int t = ((((dctint) block[0] * 11585 + (1 << 13)) >> 14)
++                                           * 11585 + (1 << 13)) >> 14;
++        const int v = (int)(t + (1U << (bits - 1))) >> bits;
++        block[0] = 0;
++#if defined(__ARM_FEATURE_SIMD32)
++        /* unsigned saturating byte add/subtract of min(|v|, 255) is
++         * av_clip_uint8(dst + v) for every pixel */
++        if (!(((uintptr_t) dst | stride) & 3)) {
++            const uint32_t m = FFMIN(FFABS(v), 255) * 0x01010101U;
++            for (j = 0; j < sz; j++, dst += stride)
++                for (i = 0; i < sz; i += 4)
++                    AV_WN32A(dst + i, v >= 0 ? __uqadd8(AV_RN32A(dst + i), m)
++                                             : __uqsub8(AV_RN32A(dst + i), m));
++            return;
++        }
++#endif
++        for (j = 0; j < sz; j++, dst += stride)
++            for (i = 0; i < sz; i++)
++                dst[i] = av_clip_uint8(dst[i] + v);
++        return;
++    }
++    nr = 4 << (cls >> 4);
++    nc = 4 << (cls & 15);
++    for (i = 0; i < nc; i++)
++        fa[cls >> 4](block + i, sz, tmp + i * sz);
++    for (i = 0; i < nr; i++)
++        for (j = 0; j < nc; j += 2)
++            AV_WN32A(block + i * sz + j, 0);
++    for (i = 0; i < sz; i++) {
++        fb[cls & 15](tmp + i, sz, out);
++        for (j = 0; j < sz; j++)
++            dst[j * stride] = av_clip_uint8(dst[j * stride] +
++                                            ((int)(out[j] + (1U << (bits - 1))) >> bits));
++        dst++;
++    }
++}
++
++#define WRAP(name, sz, bits, dconly, tab, fa, fb)                           \
++static void name##_sparse(uint8_t *dst, ptrdiff_t stride,                   \
++                          int16_t *block, int eob)                          \
++{                                                                           \
++    itxfm_sparse(dst, stride, block, eob, sz, bits, dconly, tab[eob],       \
++                 fa, fb);                                                   \
++}
++
++/* the column pass (first) is type_a, the row pass type_b, as in the template:
++ * DCT_DCT idct/idct, DCT_ADST iadst/idct, ADST_DCT idct/iadst, ADST_ADST iadst/iadst */
++WRAP(idct_idct_4x4,     4,  4, 1, nz4,             idct4_fn,   idct4_fn)
++WRAP(iadst_idct_4x4,    4,  4, 0, nz4,             iadst4_fn,  idct4_fn)
++WRAP(idct_iadst_4x4,    4,  4, 0, nz4,             idct4_fn,   iadst4_fn)
++WRAP(iadst_iadst_4x4,   4,  4, 0, nz4,             iadst4_fn,  iadst4_fn)
++WRAP(idct_idct_8x8,     8,  5, 1, nz8[DCT_DCT],    idct8_fn,   idct8_fn)
++WRAP(iadst_idct_8x8,    8,  5, 0, nz8[DCT_ADST],   iadst8_fn,  idct8_fn)
++WRAP(idct_iadst_8x8,    8,  5, 0, nz8[ADST_DCT],   idct8_fn,   iadst8_fn)
++WRAP(iadst_iadst_8x8,   8,  5, 0, nz8[ADST_ADST],  iadst8_fn,  iadst8_fn)
++WRAP(idct_idct_16x16,   16, 6, 1, nz16[DCT_DCT],   idct16_fn,  idct16_fn)
++WRAP(iadst_idct_16x16,  16, 6, 0, nz16[DCT_ADST],  iadst16_fn, idct16_fn)
++WRAP(idct_iadst_16x16,  16, 6, 0, nz16[ADST_DCT],  idct16_fn,  iadst16_fn)
++WRAP(iadst_iadst_16x16, 16, 6, 0, nz16[ADST_ADST], iadst16_fn, iadst16_fn)
++WRAP(idct_idct_32x32,   32, 6, 1, nz32,            idct32_fn,  idct32_fn)
++
++static void build_nz(uint8_t *tab, const int16_t *scan, int sz, int maxcls)
++{
++    int e, r = 0, c = 0, cr, cc;
++
++    tab[0] = 0;
++    for (e = 1; e <= sz * sz; e++) {
++        r = FFMAX(r, scan[e - 1] / sz + 1);
++        c = FFMAX(c, scan[e - 1] % sz + 1);
++        for (cr = 0; cr < maxcls && (4 << cr) < r; cr++);
++        for (cc = 0; cc < maxcls && (4 << cc) < c; cc++);
++        tab[e] = cr << 4 | cc;
++    }
++}
++
++av_cold void ff_vp9dsp_itxfm_sparse_init(VP9DSPContext *dsp)
++{
++    int t;
++
++    for (t = 0; t < 4; t++) {
++        build_nz(nz8[t],  ff_vp9_scans[TX_8X8][t],   8,  1);
++        build_nz(nz16[t], ff_vp9_scans[TX_16X16][t], 16, 2);
++    }
++    build_nz(nz32, ff_vp9_scans[TX_32X32][DCT_DCT], 32, 3);
++
++    dsp->itxfm_add[TX_4X4][DCT_DCT]     = idct_idct_4x4_sparse;
++    dsp->itxfm_add[TX_4X4][DCT_ADST]    = iadst_idct_4x4_sparse;
++    dsp->itxfm_add[TX_4X4][ADST_DCT]    = idct_iadst_4x4_sparse;
++    dsp->itxfm_add[TX_4X4][ADST_ADST]   = iadst_iadst_4x4_sparse;
++    dsp->itxfm_add[TX_8X8][DCT_DCT]     = idct_idct_8x8_sparse;
++    dsp->itxfm_add[TX_8X8][DCT_ADST]    = iadst_idct_8x8_sparse;
++    dsp->itxfm_add[TX_8X8][ADST_DCT]    = idct_iadst_8x8_sparse;
++    dsp->itxfm_add[TX_8X8][ADST_ADST]   = iadst_iadst_8x8_sparse;
++    dsp->itxfm_add[TX_16X16][DCT_DCT]   = idct_idct_16x16_sparse;
++    dsp->itxfm_add[TX_16X16][DCT_ADST]  = iadst_idct_16x16_sparse;
++    dsp->itxfm_add[TX_16X16][ADST_DCT]  = idct_iadst_16x16_sparse;
++    dsp->itxfm_add[TX_16X16][ADST_ADST] = iadst_iadst_16x16_sparse;
++    dsp->itxfm_add[TX_32X32][DCT_DCT]   =
++    dsp->itxfm_add[TX_32X32][DCT_ADST]  =
++    dsp->itxfm_add[TX_32X32][ADST_DCT]  =
++    dsp->itxfm_add[TX_32X32][ADST_ADST] = idct_idct_32x32_sparse;
++}
+diff -ruN a/libavcodec/arm/vp9itxfm_sparse.h b/libavcodec/arm/vp9itxfm_sparse.h
+--- a/libavcodec/arm/vp9itxfm_sparse.h	1970-01-01 00:00:00.000000000 +0000
++++ b/libavcodec/arm/vp9itxfm_sparse.h	2026-11-16 06:38:47.639356011 +0000
+@@ -0,0 +1,26 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#ifndef AVCODEC_ARM_VP9ITXFM_SPARSE_H
++#define AVCODEC_ARM_VP9ITXFM_SPARSE_H
++
++#include "libavcodec/vp9dsp.h"
++
++void ff_vp9dsp_itxfm_sparse_init(VP9DSPContext *dsp);
++
++#endif /* AVCODEC_ARM_VP9ITXFM_SPARSE_H */

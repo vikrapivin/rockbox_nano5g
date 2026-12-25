@@ -1,0 +1,13 @@
+16-GNU-Unifont.bdf is UnifontExMono (UnifontEX), not newly authored Rockbox code.
+Original notice retained in the BDF:
+Copyright (c) 1998-2023 Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew Miller,
+Johnnie Weaver, David Corbett, Nils Moskopp, Rebecca Bettencourt, Minseo Lee,
+stgiga, et al.
+
+Upstream: https://github.com/stgiga/UnifontEX
+License declaration: https://github.com/stgiga/UnifontEX/blob/main/README.md
+GNU Unifont license: https://unifoundry.com/LICENSE.txt
+
+UnifontEX inherits GNU Unifont's dual license: GPL version 2 or later with
+font embedding exception, or SIL Open Font License 1.1. See Unifont-LICENSE.txt.
+The .fnt in this package is generated from the unmodified BDF in fonts/.

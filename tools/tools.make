@@ -44,6 +44,22 @@ $(TOOLSDIR)/reggen: $(wildcard $(TOOLSDIR)/reggen_src/*.c)
 	$(call PRINTS,CC $(@F))
 	$(SILENT)$(HOSTCC) $(TOOLSFLAGS) -Wall -Wextra -O2 -g -o $@ $+
 
+# VGP Lite assembler of the OpenGL ES library (lib/gles): the host tool and the library's assembler
+$(TOOLSDIR)/vgpasm: $(ROOTDIR)/lib/gles/tools/vgpasm.c $(ROOTDIR)/lib/gles/src/vgp_asm.c \
+		$(ROOTDIR)/lib/gles/include/gles_vgpasm.h
+	$(call PRINTS,CC $(@F))
+	$(SILENT)$(HOSTCC) $(TOOLSCFLAGS) -I$(ROOTDIR)/lib/gles/include -o $@ \
+		$(ROOTDIR)/lib/gles/tools/vgpasm.c $(ROOTDIR)/lib/gles/src/vgp_asm.c
+
+# GLSL vertex-shader compiler of the OpenGL ES library: shaders to GL_SHADER_BINARY_VGP_N5G headers
+$(TOOLSDIR)/glslc: $(ROOTDIR)/lib/gles/tools/glslc.c $(ROOTDIR)/lib/gles/src/gles_glsl.c \
+		$(ROOTDIR)/lib/gles/src/gles_shbin.c $(ROOTDIR)/lib/gles/src/gles_util.c \
+		$(wildcard $(ROOTDIR)/lib/gles/src/*.h)
+	$(call PRINTS,CC $(@F))
+	$(SILENT)$(HOSTCC) -O1 -Wall -g -DGLSL_HOST -I$(ROOTDIR)/lib/gles/include -I$(ROOTDIR)/lib/gles/src -o $@ \
+		$(ROOTDIR)/lib/gles/tools/glslc.c $(ROOTDIR)/lib/gles/src/gles_glsl.c \
+		$(ROOTDIR)/lib/gles/src/gles_shbin.c $(ROOTDIR)/lib/gles/src/gles_util.c
+
 # implicit rule for simple tools
 $(TOOLSDIR)/%: $(TOOLSDIR)/%.c
 	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$@))

@@ -113,6 +113,11 @@ static void usage(void)
     "            --mkdfu-uninst <platform> <outfile.dfu>\n"
     "            --mkdfu-raw <filename.bin> <outfile.dfu>\n"
     "            --mkdfu-n4g <bootloader.bin> <outfile.img1>\n"
+    "            --n5g-restore [<firmware.ipsw>] [--from-step <n>] [-d <dev>]\n"
+    "                          [--wtf <file>] [--firmware-dfu <file>]\n"
+    "                          [--firmware <file>] [--bootloader <file>]\n"
+    "                          [--rockbox-build-dir <dir>]\n"
+    "            --n5g-download <dir>\n"
     "\n"
     "Commands:\n"
     "  --bl-inst    Install file <bootloader.ipod> into an iPod device\n"
@@ -136,6 +141,20 @@ static void usage(void)
     "                  certificate is the S5L8720 Pwnage chain and the\n"
     "                  entry PC is 0x22000000. Save it as <outfile.img1>.\n"
     "\n"
+    "  --n5g-restore   Restore an iPod Nano 5G (Linux, as root) with\n"
+    "                  <firmware.ipsw>: the recovery images (WTF and\n"
+    "                  the restore firmware) are downloaded from Apple,\n"
+    "                  sent to the iPod in DFU mode, then the flash is\n"
+    "                  repartitioned, Firmware.MSE and the boot loader\n"
+    "                  are written, the data partition is formatted\n"
+    "                  FAT32 and the iPod reboots. Everything on the\n"
+    "                  iPod is lost. Downloads must match the SHA-256\n"
+    "                  of Apple's files. Without <firmware.ipsw>, give\n"
+    "                  --firmware and --bootloader.\n"
+    "  --n5g-download  Download and check the two Nano 5G recovery\n"
+    "                  images only: saves both .ipsw and the .dfu files\n"
+    "                  in them to <dir>.\n"
+    "\n"
     "  <bootloader.ipod> is the rockbox bootloader that you want to\n"
     "  install (previously scrambled with tools/scramble utility).\n"
     "\n"
@@ -151,6 +170,24 @@ static void usage(void)
     "                    first USB DFU device found.\n"
     "  -l, --loop <sec>  Run the command every <sec> seconds, default\n"
     "                    period (<sec> ommited) is %d seconds.\n"
+    "  --from-step <n>   --n5g-restore: 1 = the iPod is in DFU mode\n"
+    "                    (default), 2 = already in WTF mode, 3 = already\n"
+    "                    in disk mode (restore firmware running).\n"
+    "  -d, --device <dev>  --n5g-restore: the iPod's disk (/dev/sdX)\n"
+    "                    instead of waiting for it.\n"
+    "  --wtf <file>      --n5g-restore: use this WTF (x12310000_Recovery\n"
+    "                    .ipsw or WTF.x1231.RELEASE.dfu) instead of the\n"
+    "                    download; not hash-checked.\n"
+    "  --firmware-dfu <file>  --n5g-restore: the same for the restore\n"
+    "                    firmware (x12460000_Recovery.ipsw or\n"
+    "                    FIRMWARE.x1246.RELEASE.dfu).\n"
+    "  --firmware <file>  --n5g-restore: Firmware.MSE (or the .ipsw\n"
+    "                    holding it) instead of the one in\n"
+    "                    <firmware.ipsw>.\n"
+    "  --bootloader <file>  --n5g-restore: N33.bootloader.release.rb3\n"
+    "                    (or the .ipsw holding it), likewise.\n"
+    "  --rockbox-build-dir <dir>  --n5g-restore: copy the contents of\n"
+    "                    <dir> to .rockbox on the iPod after the format.\n"
     "  -S, --single      Be careful using this option. The bootloader\n"
     "                    is installed for single boot, the original\n"
     "                    Apple NOR boot is destroyed (if it exists),\n"
@@ -173,6 +210,16 @@ int main(int argc, char* argv[])
     int reset = 0;
     int loop = 0;
     int single = 0;
+    char *n5g_ipsw = NULL;
+    char *n5g_device = NULL;
+    int n5g_from_step = 1;
+    char *n5g_wtf = NULL;
+    char *n5g_fwdfu = NULL;
+    char *n5g_dir = NULL;
+    char *n5g_mse = NULL;
+    char *n5g_bl = NULL;
+    char *n5g_rbdir = NULL;
+    int n5g = 0;
     char errstr[200];
     unsigned char *dfubuf;
     int dfusize;
@@ -217,6 +264,49 @@ int main(int argc, char* argv[])
             dfuinfile = *++argv;
             n_cmds++;
         }
+        else if (!strcmp(*argv, "--n5g-restore")) {
+            n5g = 1;
+            /* the optional .ipsw is the next argument if it is not an option */
+            if (argc > 1 && argv[1][0] != '-') {
+                --argc;
+                n5g_ipsw = *++argv;
+            }
+            n_cmds++;
+        }
+        else if (!strcmp(*argv, "--firmware")) {
+            if (!--argc) usage();
+            n5g_mse = *++argv;
+        }
+        else if (!strcmp(*argv, "--bootloader")) {
+            if (!--argc) usage();
+            n5g_bl = *++argv;
+        }
+        else if (!strcmp(*argv, "--rockbox-build-dir")) {
+            if (!--argc) usage();
+            n5g_rbdir = *++argv;
+        }
+        else if (!strcmp(*argv, "--n5g-download")) {
+            if (!--argc) usage();
+            n5g_dir = *++argv;
+            n_cmds++;
+        }
+        else if (!strcmp(*argv, "--wtf")) {
+            if (!--argc) usage();
+            n5g_wtf = *++argv;
+        }
+        else if (!strcmp(*argv, "--firmware-dfu")) {
+            if (!--argc) usage();
+            n5g_fwdfu = *++argv;
+        }
+        else if (!strcmp(*argv, "--from-step")) {
+            if (!--argc) usage();
+            if (sscanf(*++argv, "%d", &n5g_from_step) != 1 ||
+                    n5g_from_step < 1 || n5g_from_step > 3) usage();
+        }
+        else if (!strcmp(*argv, "--device") || !strcmp(*argv, "-d")) {
+            if (!--argc) usage();
+            n5g_device = *++argv;
+        }
         else if (!strcmp(*argv, "--dfuscan")) {
             scan = 1;
             n_cmds++;
@@ -251,6 +341,18 @@ int main(int argc, char* argv[])
 
     if (n_cmds != 1)
         usage();
+
+    if (n5g) {
+        if (n5g_restore(n5g_ipsw, n5g_wtf, n5g_fwdfu, n5g_mse, n5g_bl,
+                        n5g_rbdir, n5g_device, n5g_from_step, errstr, sizeof(errstr)))
+            exit(0);
+        goto error;
+    }
+    if (n5g_dir) {
+        if (n5g_download(n5g_dir, errstr, sizeof(errstr)))
+            exit(0);
+        goto error;
+    }
 
     if ((dfu_type == DFU_INST) && single)
         dfu_type = DFU_INST_SINGLE;

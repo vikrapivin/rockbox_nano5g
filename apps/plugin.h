@@ -85,6 +85,17 @@ int plugin_open(const char *plugin, const char *parameter);
 #include "audio.h"
 #include "hw_video_decoder.h"
 #include "hw_video_display.h"
+#ifdef IPOD_NANO5G
+#include "nano5g-avc.h"
+#include "nano5g-mp4v.h"
+#include "nano5g-video.h"
+#include "nano5g_rsrc.h"
+#include "nano5g-gpu.h"
+#include "nano5g-accel.h"
+#endif
+#ifdef HAVE_CAMERA
+#include "camera.h"
+#endif
 #include "voice_thread.h"
 #include "root_menu.h"
 #include "talk.h"
@@ -181,7 +192,7 @@ int plugin_open(const char *plugin, const char *parameter);
  * when this happens please take the opportunity to sort in
  * any new functions "waiting" at the end of the list.
  */
-#define PLUGIN_API_VERSION 287
+#define PLUGIN_API_VERSION 303
 
 /* 239 Marks the removal of ARCHOS HWCODEC and CHARCELL */
 
@@ -1052,10 +1063,24 @@ struct plugin_api {
 #ifdef HAVE_HW_VIDEO_DECODER
     const struct hw_video_decoder_api *(*get_hw_decoder)(int codec);
 #endif
+#ifdef IPOD_NANO5G
+    const struct n5avc_api *nano5g_avc;
+#endif
 #ifdef HAVE_JPEG
     int (*clip_jpeg_fd)(int fd, int flags, unsigned long jpeg_size,
                         struct bitmap *bm, int maxsize, int format,
                         const struct custom_format *cformat);
+#endif
+#ifdef HAVE_CAMERA
+    const struct camera_api *camera;
+#endif
+
+#ifdef IPOD_NANO5G
+    const struct n5video_api *nano5g_video;
+    int (*nano5g_rsrc_install)(struct n5r_work *, n5r_progress, bool restore);
+    const struct n5mp4v_api *nano5g_mp4v;
+    const struct n5gpu_api *nano5g_gpu;
+    const struct n5accel_api *nano5g_accel;
 #endif
 
     /* new stuff at the end, sort into place next time

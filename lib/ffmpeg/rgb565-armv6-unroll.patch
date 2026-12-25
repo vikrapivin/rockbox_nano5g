@@ -1,0 +1,61 @@
+--- a/libswscale/output.c
++++ b/libswscale/output.c
+@@ -1917,6 +1917,46 @@
+ YUV2RGBWRAPPER(yuv2rgb,,   4b,   AV_PIX_FMT_RGB4_BYTE, 0)
+ YUV2RGBWRAPPER(yuv2, rgb, x2rgb10, AV_PIX_FMT_X2RGB10, 0)
+ YUV2RGBWRAPPER(yuv2, rgb, x2bgr10, AV_PIX_FMT_X2BGR10, 0)
++
++/* Keep the ARMv6 RGB565 hot loop unrolled without expanding every output
++ * format. Coefficients, lookup tables, dithering and tail behavior are the
++ * same as yuv2rgb_2_c_template; only loop code generation differs. */
++#if ARCH_ARM && HAVE_ARMV6 && defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
++#define SWS_ARMV6_RGB565_UNROLL 1
++#endif
++#ifdef SWS_ARMV6_RGB565_UNROLL
++static void yuv2rgb16_2_armv6(SwsContext *c, const int16_t *buf[2],
++                            const int16_t *ubuf[2], const int16_t *vbuf[2],
++                            const int16_t *abuf[2], uint8_t *dest, int dstW,
++                            int yalpha, int uvalpha, int y)
++{
++    const int16_t *buf0 = buf[0], *buf1 = buf[1];
++    const int16_t *ubuf0 = ubuf[0], *ubuf1 = ubuf[1];
++    const int16_t *vbuf0 = vbuf[0], *vbuf1 = vbuf[1];
++    int yalpha1 = 4096 - yalpha, uvalpha1 = 4096 - uvalpha;
++    int i;
++    av_assert2(yalpha <= 4096U);
++    av_assert2(uvalpha <= 4096U);
++    if (dstW < 16) {
++        yuv2rgb16_2_c(c, buf, ubuf, vbuf, abuf, dest, dstW, yalpha, uvalpha, y);
++        return;
++    }
++
++#pragma GCC unroll 8
++    for (i = 0; i < ((dstW + 1) >> 1); i++) {
++        int Y1 = (buf0[i * 2]     * yalpha1 + buf1[i * 2]     * yalpha) >> 19;
++        int Y2 = (buf0[i * 2 + 1] * yalpha1 + buf1[i * 2 + 1] * yalpha) >> 19;
++        int U = (ubuf0[i] * uvalpha1 + ubuf1[i] * uvalpha) >> 19;
++        int V = (vbuf0[i] * uvalpha1 + vbuf1[i] * uvalpha) >> 19;
++        const void *r = c->table_rV[V + YUVRGB_TABLE_HEADROOM];
++        const void *g = c->table_gU[U + YUVRGB_TABLE_HEADROOM] +
++                       c->table_gV[V + YUVRGB_TABLE_HEADROOM];
++        const void *b = c->table_bU[U + YUVRGB_TABLE_HEADROOM];
++
++        yuv2rgb_write(dest, i, Y1, Y2, 0, 0, r, g, b, y, AV_PIX_FMT_RGB565, 0);
++    }
++}
++#endif
+ 
+ static av_always_inline void yuv2rgb_write_full(SwsContext *c,
+     uint8_t *dest, int i, int Y, int A, int U, int V,
+@@ -3181,7 +3221,11 @@
+         case AV_PIX_FMT_BGR565LE:
+         case AV_PIX_FMT_BGR565BE:
+             *yuv2packed1 = yuv2rgb16_1_c;
++#ifdef SWS_ARMV6_RGB565_UNROLL
++            *yuv2packed2 = yuv2rgb16_2_armv6;
++#else
+             *yuv2packed2 = yuv2rgb16_2_c;
++#endif
+             *yuv2packedX = yuv2rgb16_X_c;
+             break;
+         case AV_PIX_FMT_RGB555LE:

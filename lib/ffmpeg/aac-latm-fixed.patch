@@ -1,0 +1,32 @@
+--- a/libavcodec/aac/aacdec_latm.h
++++ b/libavcodec/aac/aacdec_latm.h
+@@ -317,7 +317,15 @@
+ static av_cold int latm_decode_init(AVCodecContext *avctx)
+ {
+     struct LATMContext *latmctx = avctx->priv_data;
+-    int ret = ff_aac_decode_init_float(avctx);
++    /* Honor integer output requests with the existing AAC fixed-point DSP.
++     * The default remains float, including demuxer probing. */
++    int ret;
++#if CONFIG_AAC_FIXED_DECODER
++    if (avctx->request_sample_fmt == AV_SAMPLE_FMT_S32P)
++        ret = ff_aac_decode_init_fixed(avctx);
++    else
++#endif
++        ret = ff_aac_decode_init_float(avctx);
+ 
+     if (avctx->extradata_size > 0)
+         latmctx->initialized = !ret;
+@@ -340,7 +348,11 @@
+     .close           = decode_close,
+     FF_CODEC_DECODE_CB(latm_decode_frame),
+     .p.sample_fmts   = (const enum AVSampleFormat[]) {
+-        AV_SAMPLE_FMT_FLTP, AV_SAMPLE_FMT_NONE
++        AV_SAMPLE_FMT_FLTP,
++#if CONFIG_AAC_FIXED_DECODER
++        AV_SAMPLE_FMT_S32P,
++#endif
++        AV_SAMPLE_FMT_NONE
+     },
+     .p.capabilities  = AV_CODEC_CAP_CHANNEL_CONF | AV_CODEC_CAP_DR1,
+     .caps_internal   = FF_CODEC_CAP_INIT_CLEANUP,

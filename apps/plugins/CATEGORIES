@@ -86,6 +86,7 @@ pegbox,games
 periodic_table,apps
 picross,games
 pictureflow,demos
+photo,apps
 pitch_detector,apps
 pitch_screen,viewers
 pixel-painter,games
@@ -208,3 +209,10 @@ xrick,games
 xworld,games
 zxbox,viewers
 view_text,viewers
+gpu_swarm,games
+gpu_vortex,games
+gpu_shardfall,games
+gles_demo,apps
+gles2_demo,apps
+nano5g_rsrc,apps
+tiltmaze,games

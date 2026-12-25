@@ -350,7 +350,11 @@ static const char graphic_numeric[] = "graphic,numeric";
 #define DEFAULT_FMS_NAME "cabbiev2"
 #define DEFAULT_WRS_NAME "cabbiev2"
 
-#if LCD_HEIGHT <= 64
+#if defined(IPOD_NANO5G)
+  /* Broad Unicode coverage for filenames, independent of UI language. */
+  #define DEFAULT_FONT_HEIGHT 16
+  #define DEFAULT_FONTNAME "16-GNU-Unifont"
+#elif LCD_HEIGHT <= 64
   #define DEFAULT_FONT_HEIGHT 8
   #define DEFAULT_FONTNAME "08-Rockfont"
 #elif LCD_HEIGHT <= 80
@@ -1806,6 +1810,11 @@ const struct settings_list settings[] = {
         HAVE_LINE_REC_(",line")
         HAVE_SPDIF_REC_(",spdif")
         HAVE_FMRADIO_REC_(",fmradio")[1]}},
+#ifdef IPOD_NANO5G
+    CHOICE_SETTING(F_RECSETTING, rec_mic_input, LANG_RECORDING_MIC_INPUT, 0,
+                   "rec microphone", "headset,builtin", NULL, 2,
+                   ID2P(LANG_RECORDING_HEADSET_MIC), ID2P(LANG_RECORDING_BUILTIN_MIC)),
+#endif
     INT_SETTING(F_TIME_SETTING | F_RECSETTING, rec_prerecord_time,
                 LANG_RECORD_PRERECORD_TIME, 0,
                 "prerecording time", UNIT_SEC, 0, 30, 1,
@@ -2451,11 +2460,14 @@ const struct settings_list settings[] = {
                   false, "shortcuts instead of quickscreen", NULL),
 #endif
 #ifdef HAVE_SPEAKER
-    CHOICE_SETTING(0, speaker_mode, LANG_ENABLE_SPEAKER, 0, "speaker mode",
+#ifndef DEFAULT_SPEAKER_MODE
+#define DEFAULT_SPEAKER_MODE 0
+#endif
+    CHOICE_SETTING(0, speaker_mode, LANG_ENABLE_SPEAKER, DEFAULT_SPEAKER_MODE, "speaker mode",
 # ifdef HAVE_HEADPHONE_DETECTION
-                   "on,off,auto", audio_enable_speaker, 3, ID2P(LANG_OFF), ID2P(LANG_ON), ID2P(LANG_AUTO)),
+                   "off,on,auto", audio_enable_speaker, 3, ID2P(LANG_OFF), ID2P(LANG_ON), ID2P(LANG_AUTO)),
 #else /* HAVE_HEADPHONE_DETECTION */
-                   "on,off", audio_enable_speaker, 2, ID2P(LANG_OFF), ID2P(LANG_ON)),
+                   "off,on", audio_enable_speaker, 2, ID2P(LANG_OFF), ID2P(LANG_ON)),
 #endif /* HAVE_HEADPHONE_DETECTION */
 #endif /* HAVE_SPEAKER */
 #ifdef HAVE_TOUCHSCREEN

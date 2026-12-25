@@ -56,6 +56,9 @@ char *loader_strerror(enum error_t error)
         return "RKW Load address mismatch";
     case EBAD_MODEL:
         return "Bad model number";
+#else
+    case EREAD_HEADER_FAILED:
+        return "Can't read firmware header";
 #endif
     default:
         return "Unknown error";

@@ -42,6 +42,10 @@ AUDIOHW_SETTING(MIC_GAIN,     "dB", 0,  1, -96,   0,   0, val + PGA_GAIN_DB)
 #define DSP_MODULE_MONITOR      (1 << 1)
 
 void audiohw_enable_lineout(bool enable);
+#ifdef IPOD_NANO5G
+void audiohw_speaker_recording(bool active);
+void audiohw_select_builtin_mic(bool enable);
+#endif
 
 /* Register addresses and bits */
 

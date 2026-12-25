@@ -175,6 +175,13 @@ static int usb_charging_mode = USB_CHARGING_DISABLE;
 static int usb_charging_current_requested = 500;
 static struct timeout usb_no_host_timeout;
 static bool usb_no_host = false;
+#ifdef HAVE_USB_CHARGING_SUSPEND
+static bool usb_suspended;
+#endif
+#ifdef HAVE_USB_WALL_CHARGER_DETECT
+static bool usb_wall_charger;
+static bool usb_charger_checked;
+#endif
 
 #ifdef HAVE_USB_CHARGER_DETECTION
 static volatile bool usb_charger_host_seen;
@@ -485,9 +492,18 @@ void usb_core_init(void)
     usb_config = 0;
 #ifdef HAVE_USB_CHARGING_ENABLE
     usb_no_host = false;
+#ifdef HAVE_USB_CHARGING_SUSPEND
+    usb_suspended = false;
+#endif
+#ifdef HAVE_USB_WALL_CHARGER_DETECT
+    usb_wall_charger = false;
+    usb_charger_checked = false;
+    timeout_register(&usb_no_host_timeout, usb_no_host_callback, HZ/10, 0);
+#else
     timeout_register(&usb_no_host_timeout, usb_no_host_callback, HZ*10, 0);
 #ifdef HAVE_USB_CHARGER_DETECTION
     usb_charger_update();
+#endif
 #endif
 #endif
     logf("usb_core_init() finished");
@@ -495,6 +511,9 @@ void usb_core_init(void)
 
 void usb_core_exit(void)
 {
+#ifdef HAVE_USB_CHARGING_ENABLE
+    timeout_cancel(&usb_no_host_timeout);
+#endif
     usb_core_do_set_config(0);
     if(initialized) {
         usb_drv_exit();
@@ -1175,6 +1194,10 @@ static void usb_core_control_request_handler(struct usb_ctrlrequest* req, uint8_
 {
 #ifdef HAVE_USB_CHARGING_ENABLE
     timeout_cancel(&usb_no_host_timeout);
+#ifdef HAVE_USB_WALL_CHARGER_DETECT
+    usb_wall_charger = false;
+    usb_charger_checked = true;
+#endif
     if(usb_no_host) {
         usb_no_host = false;
         usb_charging_maxcurrent_change(usb_charging_maxcurrent());
@@ -1220,6 +1243,13 @@ void usb_core_bus_reset(void)
     bus_reset_pending = true;
     if(usb_config == 0) {
         do_bus_reset();
+#ifdef HAVE_USB_CHARGING_SUSPEND
+        /* Initial attach can suspend before the host enumerates. This fast
+         * reset used to bypass charging reset, leaving the later configured
+         * connection permanently suspended at 0 mA. Notify the USB thread
+         * for power bookkeeping, without repeating the protocol reset. */
+        usb_signal_notify(USB_NOTIFY_BUS_RESET, 1);
+#endif
     } else {
         /* need to disconnect class drivers, defer it to usb thread */
         usb_signal_notify(USB_NOTIFY_BUS_RESET, 0);
@@ -1346,9 +1376,39 @@ void usb_core_handle_notify(long id, intptr_t data)
             usb_core_do_set_config(data);
             break;
         case USB_NOTIFY_BUS_RESET:
+#ifndef HAVE_USB_CHARGING_SUSPEND
             usb_core_do_set_config(0);
             do_bus_reset();
 #ifdef HAVE_USB_CHARGING_ENABLE
+            usb_charging_maxcurrent_change(usb_charging_maxcurrent());
+#endif
+#else
+#ifdef HAVE_USB_CHARGING_ENABLE
+            timeout_cancel(&usb_no_host_timeout);
+            usb_no_host = false;
+#endif
+#ifdef HAVE_USB_CHARGING_SUSPEND
+            usb_suspended = false;
+#endif
+#ifdef HAVE_USB_WALL_CHARGER_DETECT
+            usb_wall_charger = false;
+            usb_charger_checked = true;
+#endif
+            /* An unconfigured bus already reset EP0 synchronously in the
+             * IRQ path. Do not reset it again after new SETUPs arrive. Both
+             * reset paths must still clear the previous charging state. */
+            if (!data) {
+                usb_core_do_set_config(0);
+                do_bus_reset();
+            }
+#ifdef HAVE_USB_CHARGING_ENABLE
+            usb_charging_maxcurrent_change(usb_charging_maxcurrent());
+#endif
+#endif /* HAVE_USB_CHARGING_SUSPEND */
+            break;
+        case USB_NOTIFY_SUSPEND:
+#ifdef HAVE_USB_CHARGING_SUSPEND
+            usb_suspended = data != 0;
             usb_charging_maxcurrent_change(usb_charging_maxcurrent());
 #endif
             break;
@@ -1489,8 +1549,30 @@ void usb_charging_enable(int state)
 
 int usb_charging_maxcurrent(void)
 {
-    if (!initialized || usb_charging_mode == USB_CHARGING_DISABLE)
+    if (!initialized)
         return 100;
+#ifdef HAVE_USB_WALL_CHARGER_DETECT
+    if (usb_no_host && !usb_charger_checked)
+    {
+        usb_wall_charger = usb_charger_detect();
+        usb_charger_checked = true;
+    }
+    /* A supply has no SOFs and may assert suspend; that must not disable
+     * charging once its line signature has been positively identified. */
+    if (usb_wall_charger && usb_charging_mode != USB_CHARGING_DISABLE)
+        return 500;
+#endif
+#ifdef HAVE_USB_CHARGING_SUSPEND
+    if (usb_suspended)
+        return 0;
+#endif
+    if (usb_charging_mode == USB_CHARGING_DISABLE)
+        return 100;
+#ifdef USB_CHARGING_REQUIRES_ENUMERATION
+    /* no 500 mA without SET_CONFIGURATION, also not in USB_CHARGING_FORCE */
+    if (usb_state != CONFIGURED)
+        return 100;
+#endif
     if (usb_state == CONFIGURED)
         return usb_charging_current_requested;
 #ifdef HAVE_USB_CHARGER_DETECTION
@@ -1514,4 +1596,13 @@ int usb_core_host_current(void)
     return usb_state == CONFIGURED ? usb_charging_current_requested : -1;
 }
 #endif
+#endif
+
+#ifdef HAVE_USB_CHARGING_SUSPEND
+const char *usb_charging_debug_state(bool *suspended)
+{
+    *suspended = initialized && usb_suspended;
+    if (!initialized) return "Detached";
+    return usb_state == CONFIGURED ? "Configured" : usb_state == ADDRESS ? "Address" : "Default";
+}
 #endif

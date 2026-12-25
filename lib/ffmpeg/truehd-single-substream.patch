@@ -1,0 +1,14 @@
+--- a/libavcodec/mlpdec.c
++++ b/libavcodec/mlpdec.c
+@@ -452,6 +452,11 @@
+                         mh.stream_type);
+             return AVERROR_PATCHWELCOME;
+         }
++        /* Older encoders can put the full multichannel presentation in a
++         * single substream. Use its declared layout even when the caller
++         * requests stereo; there is no separate stereo substream to select. */
++        if (mh.num_substreams == 1)
++            m->substream[0].mask = mh.channel_layout_thd_stream1;
+         m->substream[1].mask = mh.channel_layout_thd_stream1;
+         if (mh.channels_thd_stream1 == 2 &&
+             mh.channels_thd_stream2 == 2)

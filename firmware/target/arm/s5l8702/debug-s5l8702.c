@@ -39,6 +39,9 @@
 #include "mikey-target.h"
 #endif
 #include "clocking-s5l8702.h"
+#ifdef HAVE_FWPART_SWAP
+#include "fwpart-target.h"
+#endif
 
 #define DEBUG_CANCEL BUTTON_MENU
 
@@ -56,9 +59,21 @@ bool dbg_hw_info(void)
     int i;
     unsigned int state = 0;
 #ifdef UC87XX_DEBUG
-    const unsigned int max_states=3;
+    const unsigned int uart_state = 2;
+#endif
+#ifdef HAVE_FWPART_SWAP
+    /* the private header and the osos/disk swap come last */
+#ifdef UC87XX_DEBUG
+    const unsigned int fwpart_state = 3;
+    const unsigned int max_states = 4;
 #else
-    const unsigned int max_states=2;
+    const unsigned int fwpart_state = 2;
+    const unsigned int max_states = 3;
+#endif
+#elif defined(UC87XX_DEBUG)
+    const unsigned int max_states = 3;
+#else
+    const unsigned int max_states = 2;
 #endif
 
     lcd_clear_display();
@@ -156,7 +171,7 @@ bool dbg_hw_info(void)
             line++;
         }
 #ifdef UC87XX_DEBUG
-        else if(state==(max_states-1))
+        else if(state==uart_state)
         {
             extern struct uartc_port ser_port;
             bool opened = !!ser_port.uartc->port_l[ser_port.id];
@@ -190,6 +205,12 @@ bool dbg_hw_info(void)
                             ser_port.n_abnormal0, ser_port.n_abnormal1);
         }
 #endif
+#ifdef HAVE_FWPART_SWAP
+        else if(state==fwpart_state)
+        {
+            fwpart_debug_page(line);
+        }
+#endif
         else
         {
             state=0;
@@ -209,6 +230,13 @@ bool dbg_hw_info(void)
                     state++;
                 }
                 break;
+
+#ifdef HAVE_FWPART_SWAP
+            case BUTTON_SELECT:
+                if(state==fwpart_state)
+                    fwpart_debug_swap();
+                break;
+#endif
 
             case DEBUG_CANCEL:
             case BUTTON_REL:

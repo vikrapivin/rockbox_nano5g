@@ -1,0 +1,139 @@
+--- a/libavformat/isom.h
++++ b/libavformat/isom.h
+@@ -222,6 +222,7 @@
+     int dts_shift;        ///< dts shift when ctts is negative
+     uint32_t palette[256];
+     int has_palette;
++    int palette_present;
+     int64_t data_size;
+     uint32_t tmcd_flags;  ///< tmcd track flags
+     uint8_t tmcd_nb_frames;  ///< tmcd number of frames per tick / second
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -2661,7 +2661,7 @@
+ 
+     if (ff_get_qtpalette(st->codecpar->codec_id, pb, sc->palette)) {
+         st->codecpar->bits_per_coded_sample &= 0x1F;
+-        sc->has_palette = 1;
++        sc->has_palette = sc->palette_present = 1;
+     }
+ }
+ 
+@@ -11088,6 +11088,12 @@
+             mov_current_sample_inc(sc);
+         }
+     }
++    /* Probing or an earlier playback may have consumed the one-shot side data.
++     * A fresh/flushed decoder still needs the sample description's palette. */
++    for (i = 0; i < s->nb_streams; i++) {
++        MOVStreamContext *sc = s->streams[i]->priv_data;
++        sc->has_palette = sc->palette_present;
++    }
+     return 0;
+ }
+ 
+--- a/libavformat/avidec.c
++++ b/libavformat/avidec.c
+@@ -59,6 +59,7 @@
+     int prefix;             /* normally 'd'<<8 + 'c' or 'w'<<8 + 'b' */
+     int prefix_count;
+     uint32_t pal[256];
++    uint32_t initial_pal[256];
+     int has_pal;
+     int dshow_block_align;  /* block align variable used to emulate bugs in
+                              * the MS dshow demuxer */
+@@ -829,6 +830,7 @@
+                             pal_src -= 9;
+                         for (i = 0; i < pal_size / 4; i++)
+                             ast->pal[i] = 0xFFU<<24 | AV_RL32(pal_src + 4 * i);
++                        memcpy(ast->initial_pal, ast->pal, sizeof(ast->pal));
+                         ast->has_pal = 1;
+                     }
+ 
+@@ -1860,6 +1862,75 @@
+         ff_read_packet(ast2->sub_ctx, ast2->sub_pkt);
+ }
+ 
++/* AVI indices omit palette-change chunks. Restore the header palette, then
++ * replay only chunk headers and palette data preceding the seek position.
++ * Memory stays constant; a long paletted AVI may require a linear header scan.
++ * Other AVI streams keep the ordinary indexed seek path. */
++static int avi_restore_palettes(AVFormatContext *s, int64_t target)
++{
++    AVIContext *avi = s->priv_data;
++    AVIOContext *pb = s->pb;
++    int paletted = 0;
++    int64_t pos = avi->movi_list + 4;
++
++    for (unsigned i = 0; i < s->nb_streams; i++) {
++        AVStream *st = s->streams[i];
++        AVIStream *ast = st->priv_data;
++        if (ast && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
++            st->codecpar->bits_per_coded_sample > 0 &&
++            st->codecpar->bits_per_coded_sample <= 8) {
++            memcpy(ast->pal, ast->initial_pal, sizeof(ast->pal));
++            ast->has_pal = 1;
++            paletted = 1;
++        }
++    }
++    if (!paletted)
++        return 0;
++    while (pos < target) {
++        uint8_t tag[4];
++        unsigned size, stream;
++        int64_t next;
++        if (s->interrupt_callback.callback &&
++            s->interrupt_callback.callback(s->interrupt_callback.opaque))
++            return AVERROR_EXIT;
++        if (target - pos < 8 || avio_seek(pb, pos, SEEK_SET) != pos ||
++            avio_read(pb, tag, 4) != 4)
++            return AVERROR_INVALIDDATA;
++        size = avio_rl32(pb);
++        if (pb->error || avio_feof(pb))
++            return AVERROR_INVALIDDATA;
++        next = pos + 8 + (int64_t)size + (size & 1);
++        if (!memcmp(tag, "LIST", 4) || !memcmp(tag, "RIFF", 4)) {
++            uint32_t kind = avio_rl32(pb);
++            if (size < 4)
++                return AVERROR_INVALIDDATA;
++            if (kind == MKTAG('r','e','c',' ') || kind == MKTAG('m','o','v','i') ||
++                kind == MKTAG('A','V','I','X'))
++                next = pos + 12;
++        } else if (tag[2] == 'p' && tag[3] == 'c' &&
++                   tag[0] >= '0' && tag[0] <= '9' &&
++                   tag[1] >= '0' && tag[1] <= '9' &&
++                   (stream = (tag[0] - '0') * 10 + tag[1] - '0') < s->nb_streams) {
++            AVIStream *ast = s->streams[stream]->priv_data;
++            unsigned first, count;
++            if (!ast || size < 4 || size > 1028)
++                return AVERROR_INVALIDDATA;
++            first = avio_r8(pb);
++            count = avio_r8(pb);
++            if (!count) count = 256;
++            avio_rl16(pb);
++            if (count > 256 - first || size < 4 + 4 * count)
++                return AVERROR_INVALIDDATA;
++            for (unsigned i = 0; i < count; i++)
++                ast->pal[first + i] = 0xFF000000U | (avio_rb32(pb) >> 8);
++        }
++        if (pb->error || avio_feof(pb) || next > target)
++            return AVERROR_INVALIDDATA;
++        pos = next;
++    }
++    return 0;
++}
++
+ static int avi_read_seek(AVFormatContext *s, int stream_index,
+                          int64_t timestamp, int flags)
+ {
+@@ -1981,6 +2052,10 @@
+         ast2->frame_offset = sti2->index_entries[index].timestamp;
+     }
+ 
++    i = avi_restore_palettes(s, pos_min);
++    if (i < 0)
++        return i;
++
+     /* do the seek */
+     if (avio_seek(s->pb, pos_min, SEEK_SET) < 0) {
+         av_log(s, AV_LOG_ERROR, "Seek failed\n");

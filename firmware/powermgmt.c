@@ -73,11 +73,13 @@ struct battery_tables_t device_battery_tables =
     .history = power_history,
     .disksafe = &battery_level_disksafe,
     .shutoff = &battery_level_shutoff,
+#ifndef HAVE_BATTERY_LEVEL_FROM_VOLTAGE
     .discharge = percent_to_volt_discharge,
 #if CONFIG_CHARGING
     .charge = percent_to_volt_charge,
 #endif
     .elems = ARRAYLEN(percent_to_volt_discharge),
+#endif
 #endif
     .isdefault = true,
 };
@@ -156,6 +158,17 @@ int _battery_voltage(void) { return -1; }
 #else
 /* Data for the digital exponential filter */
 static int voltage_avg, voltage_now;
+#ifdef HAVE_BATTERY_SHUTOFF_SAMPLES
+/* Consecutive raw samples below the shutoff level: shutdown detection that
+ * does not wait for the slow filter (a battery that sags under load reaches
+ * brown-out before the average crosses the shutoff level). */
+static unsigned int critical_voltage_samples;
+#define CRITICAL_SAMPLES_NONE   (critical_voltage_samples == 0)
+#define CRITICAL_SAMPLES_SHUTOFF (critical_voltage_samples >= 3)
+#else
+#define CRITICAL_SAMPLES_NONE   true
+#define CRITICAL_SAMPLES_SHUTOFF false
+#endif
 #endif
 
 #if !(CONFIG_BATTERY_MEASURE & CURRENT_MEASURE)
@@ -261,7 +274,10 @@ int battery_current(void)
 static void average_init(void)
 {
 #if CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE
-    voltage_now = _battery_voltage() + 15;
+    voltage_now = _battery_voltage();
+#ifndef HAVE_BATTERY_LEVEL_FROM_VOLTAGE
+    voltage_now += 15;
+#endif
 
     /* The battery voltage is usually a little lower directly after
        turning on, because the disk was used heavily. Raise it by 5% */
@@ -290,6 +306,13 @@ static void average_step(bool low_battery)
 {
 #if CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE
     int millivolts = _battery_voltage();
+#ifdef HAVE_BATTERY_SHUTOFF_SAMPLES
+    if (millivolts > 0 && millivolts < battery_level_shutoff) {
+        if (critical_voltage_samples < 3)
+            critical_voltage_samples++;
+    } else
+        critical_voltage_samples = 0;
+#endif
     if(low_battery) {
         voltage_now = (millivolts + voltage_now + 1) / 2;
         voltage_avg += voltage_now - voltage_avg / BATT_AVE_SAMPLES;
@@ -328,6 +351,7 @@ static void send_battery_level_event(int percent)
 }
 
 #if CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE
+#ifndef HAVE_BATTERY_LEVEL_FROM_VOLTAGE
 /* Look into the percent_to_volt_* table and estimate the battery level. */
 static int voltage_to_percent(int voltage, const short* table)
 {
@@ -349,11 +373,15 @@ static int voltage_to_percent(int voltage, const short* table)
         return i*10 + (voltage - table[i])*10 / (table[i+1] - table[i]);
     }
 }
+#endif
 
 /* Convert voltage to a battery level percentage using the appropriate
  * percent_to_volt_* lookup table. */
 static int voltage_to_battery_level(int millivolts)
 {
+#ifdef HAVE_BATTERY_LEVEL_FROM_VOLTAGE
+    return battery_level_from_voltage(millivolts);
+#else
     int level;
 
     if (millivolts < 0)
@@ -374,6 +402,7 @@ static int voltage_to_battery_level(int millivolts)
     }
 
     return level;
+#endif
 }
 #endif /* CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE */
 
@@ -499,7 +528,7 @@ bool battery_level_safe(void)
 #if defined(NO_LOW_BATTERY_SHUTDOWN)
     return true;
 #elif ((CONFIG_BATTERY_MEASURE & PERCENTAGE_MEASURE) && (CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE))
-    return voltage_now > battery_level_disksafe;
+    return CRITICAL_SAMPLES_NONE && voltage_now > battery_level_disksafe;
 #elif CONFIG_BATTERY_MEASURE & PERCENTAGE_MEASURE
     return percent_now > 0;
 #elif defined(HAVE_BATTERY_SWITCH)
@@ -507,7 +536,7 @@ bool battery_level_safe(void)
      * device could be powered externally. */
     return input_millivolts() > battery_level_disksafe;
 #else
-    return voltage_now > battery_level_disksafe;
+    return CRITICAL_SAMPLES_NONE && voltage_now > battery_level_disksafe;
 #endif
 }
 
@@ -533,7 +562,7 @@ bool query_force_shutdown(void)
     return false;
 #elif ((CONFIG_BATTERY_MEASURE & PERCENTAGE_MEASURE) && (CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE))
     /* If we have both, prefer voltage */
-    return voltage_now < battery_level_shutoff;
+    return CRITICAL_SAMPLES_SHUTOFF || voltage_now < battery_level_shutoff;
 #elif CONFIG_BATTERY_MEASURE & PERCENTAGE_MEASURE
     return percent_now == 0;
 #elif defined(HAVE_BATTERY_SWITCH)
@@ -541,7 +570,7 @@ bool query_force_shutdown(void)
      * device could be powered externally. */
     return input_millivolts() < battery_level_shutoff;
 #else
-    return voltage_now < battery_level_shutoff;
+    return CRITICAL_SAMPLES_SHUTOFF || voltage_now < battery_level_shutoff;
 #endif
 }
 
@@ -554,6 +583,9 @@ void reset_battery_filter(int millivolts)
 {
     voltage_avg = millivolts * BATT_AVE_SAMPLES;
     voltage_now = millivolts;
+#ifdef HAVE_BATTERY_SHUTOFF_SAMPLES
+    critical_voltage_samples = 0;
+#endif
 #if CONFIG_BATTERY_MEASURE & CURRENT_MEASURE
     /* current would probably be inaccurate too */
     current_now = _battery_current();
@@ -836,7 +868,7 @@ static void power_thread(void)
     }
 } /* power_thread */
 
-#if (BATTERY_CAPACITY_DEFAULT > 0) && !defined(BOOTLOADER)
+#if (BATTERY_CAPACITY_DEFAULT > 0) && !defined(BOOTLOADER) && !defined(HAVE_BATTERY_LEVEL_FROM_VOLTAGE)
 static bool battery_table_readln(int fd, char * buf, size_t bufsz,
                         const char *name, char **value, int* linect) INIT_ATTR;
 static bool battery_table_readln(int fd, char * buf, size_t bufsz,
@@ -884,7 +916,7 @@ static bool battery_table_readln(int fd, char * buf, size_t bufsz,
 
 void init_battery_tables(void)
 {
-#if (BATTERY_CAPACITY_DEFAULT > 0) && !defined(BOOTLOADER)
+#if (BATTERY_CAPACITY_DEFAULT > 0) && !defined(BOOTLOADER) && !defined(HAVE_BATTERY_LEVEL_FROM_VOLTAGE)
     /* parse and load user battery levels file */
 #define PWRELEMS (ARRAYLEN(percent_to_volt_discharge))
 

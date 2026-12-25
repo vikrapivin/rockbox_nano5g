@@ -20,7 +20,7 @@
 #include "config.h"
 #include "cpu.h"
 
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
 #define USE_MMU
 #endif
 
@@ -188,6 +188,30 @@ enable_mmu:
     msr     cpsr_c, r1              @
 .endm
 #endif /* CONFIG_CPU == IMX31L */
+/* The original firmware checks the cache-operation status after an entire
+ * cache clean. ARM1176 can interrupt this operation; DSB alone does not
+ * retry an interrupted sweep. Keep the status check and completion barrier
+ * under the interrupt mask, preserving the caller's mask. */
+    .macro complete_dcache crm
+#if CONFIG_CPU == S5L8730
+    mrs     r2, cpsr
+    cpsid   if
+1:
+#endif
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, \crm, 0
+#if CONFIG_CPU == S5L8730
+    mrc     p15, 0, r0, c7, c10, 6
+    tst     r0, #1
+    bne     1b
+    mov     r0, #0
+#endif
+    mcr     p15, 0, r0, c7, c10, 4
+#if CONFIG_CPU == S5L8730
+    msr     cpsr_c, r2
+#endif
+    .endm
+
 
 /*
  * Write DCache back to RAM for the given range and remove cache lines
@@ -312,9 +336,7 @@ discard_dcache_range:
     .type       commit_dcache, %function
 
 commit_dcache:
-    mov     r0, #0                  @
-    mcr     p15, 0, r0, c7, c10, 0  @ Clean entire DCache
-    mcr     p15, 0, r0, c7, c10, 4  @ Data synchronization barrier
+    complete_dcache c10
 #ifdef HAVE_L2_CACHE
     l2_ways L2_CACHE_CLEAN_WAY_REG  @ Clean entire L2
     l2_sync
@@ -332,9 +354,7 @@ commit_dcache:
     .type       commit_discard_dcache, %function
 
 commit_discard_dcache:
-    mov     r0, #0                  @
-    mcr     p15, 0, r0, c7, c14, 0  @ Clean and invalidate entire DCache
-    mcr     p15, 0, r0, c7, c10, 4  @ Data synchronization barrier
+    complete_dcache c14
 #ifdef HAVE_L2_CACHE
     l2_ways L2_CACHE_CLEAN_INV_WAY_REG @ Clean and invalidate entire L2
     l2_sync
@@ -353,6 +373,24 @@ commit_discard_dcache:
     .type       commit_discard_idcache, %function
 
 commit_discard_idcache:
+#if CONFIG_CPU == S5L8730
+    mrs     r1, cpsr                @
+    cpsid   if                      @
+    complete_dcache c14
+    @ ARM1136/1156/1176 erratum 411920: Invalidate entire ICache can leave
+    @ lines valid. Issue it four times with interrupts off, then 11 NOPs.
+    mcr     p15, 0, r0, c7, c5, 0   @ Invalidate entire ICache
+    mcr     p15, 0, r0, c7, c5, 0   @ Also flushes the branch target cache
+    mcr     p15, 0, r0, c7, c5, 0   @
+    mcr     p15, 0, r0, c7, c5, 0   @
+    .rept   11                      @
+    nop                             @
+    .endr                           @
+    mcr     p15, 0, r0, c7, c10, 4  @ Data synchronization barrier
+    mcr     p15, 0, r0, c7, c5, 4   @ Flush prefetch buffer (IMB)
+    msr     cpsr_c, r1              @ Restore interrupts only after synchronization
+    bx      lr                      @
+#else
     mov     r0, #0                  @
     mcr     p15, 0, r0, c7, c14, 0  @ Clean and invalidate entire DCache
 #ifdef HAVE_L2_CACHE
@@ -376,4 +414,5 @@ commit_discard_idcache:
     mcr     p15, 0, r0, c7, c10, 4  @ Data synchronization barrier
     mcr     p15, 0, r0, c7, c5, 4   @ Flush prefetch buffer (IMB)
     bx      lr                      @
+#endif
     .size   commit_discard_idcache, .-commit_discard_idcache

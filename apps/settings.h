@@ -430,6 +430,9 @@ struct user_settings
     /* Encoder Settings End */
 
     int rec_source;    /* 0=mic, 1=line, 2=S/PDIF, 2 or 3=FM Radio */
+#ifdef IPOD_NANO5G
+    int rec_mic_input; /* 0=headset (existing path), 1=built-in */
+#endif
     int rec_frequency; /* 0 = 44.1kHz (depends on target)
                           1 = 48kHz
                           2 = 32kHz

@@ -12,7 +12,7 @@ OUTPUT = mks5lboot
 # inputs for lib
 LIBSOURCES := dualboot.c mkdfu.c ipoddfu.c
 # inputs for binary only
-SOURCES := $(LIBSOURCES) main.c
+SOURCES := $(LIBSOURCES) n5grestore.c main.c
 # dependencies for binary
 EXTRADEPS :=
 
@@ -32,7 +32,7 @@ ifeq ($(findstring APPLE,$(CPPDEFINES)),APPLE)
 LDOPTS += -L/usr/local/lib -framework IOKit -framework CoreFoundation
 else # Linux
 CFLAGS += -DUSE_LIBUSBAPI
-LDOPTS += -lusb-1.0
+LDOPTS += -lusb-1.0 -lz
 endif
 endif
 

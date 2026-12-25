@@ -132,6 +132,7 @@ __pycache__
 /tools/descramble
 /tools/convbdf
 /tools/fmssasm
+/tools/glslc
 /tools/convttf
 /tools/bmp2rb
 /tools/codepages
@@ -142,6 +143,7 @@ __pycache__
 /tools/uclpack
 /tools/ipod_fw
 /tools/wavtrim
+/tools/vgpasm
 /tools/voicefont
 /tools/rbspeexenc
 /tools/rbspeexdec

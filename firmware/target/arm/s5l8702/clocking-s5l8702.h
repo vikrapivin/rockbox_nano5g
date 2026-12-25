@@ -169,6 +169,14 @@
 /* TBC: OSC0*2 ???, 24 MHz Xtal ???, USB ??? */
 #define S5L8702_UNKOSC_HZ       24000000
 
+#elif defined(IPOD_NANO5G)
+#define S5L8702_OSC0_HZ         24000000  /* crystal, PLL0 input */
+#define S5L8702_OSC1_HZ         32768
+
+#define S5L8702_ALTOSC0_HZ      0
+#define S5L8702_ALTOSC1_HZ      0
+#define S5L8702_UNKOSC_HZ       48000000
+
 #elif defined(IPOD_NANO4G)
 #define S5L8702_OSC0_HZ         (soc_get_sec_epoch() ? 24000000 : 12000000)
 #define S5L8702_OSC1_HZ         32768     /* from ??? */
@@ -256,7 +264,7 @@ void clocking_init(const struct clocking_mode *modes, int init_level);
 void set_clocking_level(int level);
 unsigned get_system_freqs(unsigned *cclk, unsigned *hclk, unsigned *pclk);
 void clockgate_enable(int gate, bool enable);
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
 int soc_get_sec_epoch(void);
 #endif
 
@@ -275,7 +283,7 @@ void usec_timer_init(void);
 #if CONFIG_CPU == S5L8702
 int cg16_config(volatile uint16_t* cg16,
                    bool onoff, int clksel, int div1, int div2);
-#elif CONFIG_CPU == S5L8720
+#elif (CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730)
 int cg16_config(volatile uint16_t* cg16,
                    bool onoff, int clksel, int div1, int div2, int flags);
 #endif
