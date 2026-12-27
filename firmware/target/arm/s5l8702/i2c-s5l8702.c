@@ -222,10 +222,66 @@ static int i2c_rd_internal(int bus, unsigned char slave, int len, unsigned char 
     return rc;
 }
 
+/* Put the controller, clocked, into its idle master state */
+static bool i2c_setup(int bus)
+{
+    if (!wait_rdy(bus))
+        return false;
+    IICADD(bus) = 0x40;   /* own slave address */
+    if (!wait_rdy(bus))
+        return false;
+    IICUNK14(bus) = 1;    /* SRCCLK = ECLK */
+    if (!wait_rdy(bus))
+        return false;
+    IICUNK18(bus) = 0;
+    if (!wait_rdy(bus))
+        return false;
+    IICSTAT(bus) = 0x80;  /* master Rx mode, serial output off */
+    if (!wait_rdy(bus))
+        return false;
+    IICCON(bus) = 0;
+    if (!wait_rdy(bus))
+        return false;
+#if CONFIG_CPU == S5L8730
+    /* Finish resetting the serial interface before
+     * the first transaction. Merely clearing CON and the pending flags
+     * omits the controller's idle/address priming sequence. */
+    IICSTAT(bus) = 0;
+    if (!wait_rdy(bus))
+        return false;
+    IICDS(bus) = 0x40;
+    if (!wait_rdy(bus))
+        return false;
+    IICCON(bus) = 0x181;
+    if (!wait_rdy(bus))
+        return false;
+    IICSTAT(bus) = 0x10;
+    if (!wait_rdy(bus))
+        return false;
+#endif
+    IICSTA2(bus) = 0x3f00;
+    return true;
+}
+
+/* A transfer that failed can leave the controller mid-transaction, and
+ * then the next one fails too. On the S5L8730 it is set up again before its
+ * clock is gated, so a single failure stays a single failure. */
+static void i2c_recover(int bus, int rc)
+{
+#if CONFIG_CPU == S5L8730
+    if (rc)
+        i2c_setup(bus);
+#else
+    (void)bus;
+    (void)rc;
+#endif
+}
+
 int i2c_wr(int bus, unsigned char slave, int address, int len, const unsigned char *data)
 {
     i2c_on(bus);
     int rc = i2c_wr_internal(bus, slave, address, len, data);
+    i2c_recover(bus, rc);
     if (!i2c_off(bus) && rc == 0)
         rc = 5;
     return rc;
@@ -237,6 +293,7 @@ int i2c_rd(int bus, unsigned char slave, int address, int len, unsigned char *da
     int rc = i2c_wr_internal(bus, slave, address, 0, NULL);
     if (rc == 0)
         rc = i2c_rd_internal(bus, slave, len, data);
+    i2c_recover(bus, rc);
     if (!i2c_off(bus) && rc == 0)
         rc = 5;
     return rc;
@@ -250,6 +307,7 @@ int i2c_rd_raw(int bus, unsigned char slave, int len, unsigned char *data)
 {
     i2c_on(bus);
     int rc = i2c_rd_internal(bus, slave, len, data);
+    i2c_recover(bus, rc);
     if (!i2c_off(bus) && rc == 0)
         rc = 5;
     return rc;
@@ -299,42 +357,7 @@ int i2c_preinit(int bus)
     }
 #endif
     i2c_on(bus);
-    if (!wait_rdy(bus))
-        goto fail;
-    IICADD(bus) = 0x40;   /* own slave address */
-    if (!wait_rdy(bus))
-        goto fail;
-    IICUNK14(bus) = 1;    /* SRCCLK = ECLK */
-    if (!wait_rdy(bus))
-        goto fail;
-    IICUNK18(bus) = 0;
-    if (!wait_rdy(bus))
-        goto fail;
-    IICSTAT(bus) = 0x80;  /* master Rx mode, serial output off */
-    if (!wait_rdy(bus))
-        goto fail;
-    IICCON(bus) = 0;
-    if (!wait_rdy(bus))
-        goto fail;
-#if CONFIG_CPU == S5L8730
-    /* Finish resetting the serial interface before
-     * the first transaction. Merely clearing CON and the pending flags
-     * omits the controller's idle/address priming sequence. */
-    IICSTAT(bus) = 0;
-    if (!wait_rdy(bus))
-        goto fail;
-    IICDS(bus) = 0x40;
-    if (!wait_rdy(bus))
-        goto fail;
-    IICCON(bus) = 0x181;
-    if (!wait_rdy(bus))
-        goto fail;
-    IICSTAT(bus) = 0x10;
-    if (!wait_rdy(bus))
-        goto fail;
-#endif
-    IICSTA2(bus) = 0x3f00;
-    if (!i2c_off(bus))
+    if (!i2c_setup(bus) || !i2c_off(bus))
         goto fail;
     return 0;
 

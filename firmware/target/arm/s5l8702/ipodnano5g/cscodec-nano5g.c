@@ -25,7 +25,7 @@
 #include "s5l87xx.h"
 #include "cscodec.h"
 #include "pmu-target.h"
-#include "panic.h"
+#include "logf.h"
 #include "kernel.h"
 #include "thread.h"
 #include "pcm-internal.h"
@@ -37,18 +37,27 @@ void audiohw_init(void)
     audiohw_preinit();
 }
 
+/* A transfer the I2C driver reports as failed is tried again; a register
+ * access that still fails is logged and the caller carries on, as on the
+ * other CS42L55 iPods. A lost volume step is better than a panic. */
+#define CODEC_I2C_TRIES 3
+
 unsigned char cscodec_read(int reg)
 {
-    unsigned char data;
-    if (i2c_read(0, 0x94, reg, 1, &data))
-        panicf("Audio codec read %02x", reg);
-    return data;
+    unsigned char data = 0;
+    for (int i = 0; i < CODEC_I2C_TRIES; i++)
+        if (!i2c_read(0, 0x94, reg, 1, &data))
+            return data;
+    logf("codec: read %02x failed", reg);
+    return 0;
 }
 
 void cscodec_write(int reg, unsigned char data)
 {
-    if (i2c_write(0, 0x94, reg, 1, &data))
-        panicf("Audio codec write %02x", reg);
+    for (int i = 0; i < CODEC_I2C_TRIES; i++)
+        if (!i2c_write(0, 0x94, reg, 1, &data))
+            return;
+    logf("codec: write %02x failed", reg);
 }
 
 static void nano5g_audio_power_state(bool on);
