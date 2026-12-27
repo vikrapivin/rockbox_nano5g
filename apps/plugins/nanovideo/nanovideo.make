@@ -129,8 +129,12 @@ FF_CONFIGURE := --disable-autodetect --disable-everything --disable-programs --d
     --enable-demuxer=$(FF_DEMUXERS) --enable-cross-compile --target-os=none --arch=arm \
     --cpu=arm1176jz-s --cross-prefix=$(patsubst %gcc,%,$(CC)) --cc=$(CC) --disable-neon --disable-vfp \
     --disable-vfpv3
+# GCC 14 turns these warnings into errors; FFmpeg trips some of them where
+# uint32_t is unsigned long, as on arm-none-eabi
 FF_CFLAGS := -DZ_PREFIX -I$(ZB) -ffunction-sections -fdata-sections -fno-unwind-tables -fno-strict-aliasing \
-    -fno-asynchronous-unwind-tables $(NVLIBCFLAGS) $(NVNEWLIBINC)
+    -fno-asynchronous-unwind-tables $(NVLIBCFLAGS) $(NVNEWLIBINC) \
+    -Wno-error=incompatible-pointer-types -Wno-error=int-conversion \
+    -Wno-error=implicit-function-declaration -Wno-error=implicit-int
 # FFmpeg's makefiles must not see Rockbox's compiler variables
 FF_ENV := env -u CFLAGS -u CPPFLAGS -u LDFLAGS -u ASFLAGS -u CC -u AR -u AS -u LD -u RANLIB -u MAKEFLAGS -u MFLAGS
 
