@@ -18,6 +18,15 @@
  *
  ****************************************************************************/
 /* Single-owner compatibility for the native video decoder. */
+
+/* newlib 4.5 defines the 64-bit printf macros only when <stdint.h> is its
+ * own; with the compiler's <stdint.h> they are missing. uint64_t is
+ * unsigned long long on ARM EABI. */
+#include <inttypes.h>
+#ifndef PRIx64
+#define PRIx64 "llx"
+#endif
+
 #define CONFIG_8BPC 1
 #define CONFIG_16BPC 1
 #define HAVE_ASM 0
