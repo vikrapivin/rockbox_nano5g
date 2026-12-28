@@ -89,7 +89,6 @@ int plugin_open(const char *plugin, const char *parameter);
 #include "nano5g-avc.h"
 #include "nano5g-mp4v.h"
 #include "nano5g-video.h"
-#include "nano5g_rsrc.h"
 #include "nano5g-gpu.h"
 #include "nano5g-accel.h"
 #endif
@@ -1077,7 +1076,6 @@ struct plugin_api {
 
 #ifdef IPOD_NANO5G
     const struct n5video_api *nano5g_video;
-    int (*nano5g_rsrc_install)(struct n5r_work *, n5r_progress, bool restore);
     const struct n5mp4v_api *nano5g_mp4v;
     const struct n5gpu_api *nano5g_gpu;
     const struct n5accel_api *nano5g_accel;

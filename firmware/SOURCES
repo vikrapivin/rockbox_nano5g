@@ -1755,10 +1755,6 @@ target/arm/s5l8702/ipodnano5g/cscodec-nano5g.c
 target/arm/s5l8702/ipodnano5g/fwpart-debug-nano5g.c
 #endif
 #ifndef BOOTLOADER
-common/nano5g_rsrc.c
-target/arm/s5l8702/ipodnano5g/rsrc-nano5g.c
-#endif
-#ifndef BOOTLOADER
 target/arm/s5l8702/ipodnano5g/mbx-nano5g.c
 target/arm/s5l8702/ipodnano5g/accel-nano5g.c
 #endif

@@ -900,7 +900,6 @@ static const struct plugin_api rockbox_api = {
 #endif
 #ifdef IPOD_NANO5G
     &nano5g_video_api,
-    nano5g_rsrc_install,
     &nano5g_mp4v_api,
     &nano5g_gpu_api,
     &nano5g_accel_api,

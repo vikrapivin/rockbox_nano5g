@@ -248,7 +248,6 @@ test_viewports.c
 #endif /* HAVE_TEST_PLUGINS */
 
 #ifdef IPOD_NANO5G
-nano5g_rsrc.c
 tiltmaze.c
 gpu_swarm.c
 gpu_vortex.c
