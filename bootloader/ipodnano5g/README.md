@@ -92,3 +92,13 @@ the firmware image and Apple's boot loader, formats the data partition,
 copies `.rockbox` to it and ejects the iPod, which then reboots. If the
 desktop mounts the iPod's disk during the restore, unmount it. See
 `utils/mks5lboot/README` ("iPod Nano 5G restore") for all options.
+
+## 5. Wait for the iPod to boot after the restore
+
+After the restore, wait for the iPod to boot. It will show a screen
+telling you to restore it. This is expected.
+
+Once you see that screen, reboot the iPod by holding MENU and SELECT.
+When the screen turns off, hold SELECT and PLAY, as if booting into disk
+mode. You may need to keep holding for a little while until the Rockbox
+bootloader starts.
