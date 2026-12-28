@@ -124,12 +124,16 @@ static unsigned int nand_pagesize = 4096;
 /* Fixed */
 #define NAND_READ_TIMING    ((NAND_TUNK1 << 16) | (NAND_TWP << 12))
 #define NAND_WRITE_TIMING   0x00077000
+#define NAND_ERASE_TIMING   NAND_WRITE_TIMING
 #elif defined(IPOD_NANO5G)
 /* Those of the population, which nand_set_timing() computes */
 static uint32_t nand_read_timing;
 static uint32_t nand_write_timing;
 #define NAND_READ_TIMING    nand_read_timing
 #define NAND_WRITE_TIMING   nand_write_timing
+/* The nano 5G firmware's erase program takes the read word, with its
+ * data-valid clocks, for the erase's status read */
+#define NAND_ERASE_TIMING   nand_read_timing
 #endif
 static unsigned int nand_banks;
 static uint32_t nand_id;
@@ -909,7 +913,7 @@ static int nand_fmiss_erase(uint32_t bank, uint32_t block)
 
     FMISS_REG(FMISS_P_ROWS) = nand_row(block * nand_chip->pagesperblock);
     FMISS_REG(FMISS_P_CEMASKS) = 1u << bank;
-    FMISS_REG(FMISS_P_TIMING) = NAND_WRITE_TIMING;
+    FMISS_REG(FMISS_P_TIMING) = NAND_ERASE_TIMING;
     rc = nand_fmiss_run(fmss_prog_erase, sizeof(fmss_prog_erase));
     r6 = FMISS_REG(0x0c30);
     if (!rc && (r6 & FMISS_R6_ABORTED))

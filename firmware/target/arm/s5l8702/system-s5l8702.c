@@ -119,13 +119,15 @@ static const struct clocking_mode clk_modes[] =
 {
    /* cdiv  hdiv  hprat  hsdiv */    /* CClk  HClk  PClk  SM1Clk  FPS */
 #if CONFIG_CPU == S5L8730
-    /* Preserve the SRAM stage's settings, including SM1_DIV = 2.
-     * System dividers are not changed on this SoC. */
+    /* Preserve the SRAM stage's settings, including SM1_DIV = 2, which
+     * the original firmware never changes. System dividers are not changed
+     * on this SoC either, so this is the only mode and boosting leaves
+     * every clock register alone. */
     { 1,    2,    1,     3 },
 #else
     { 1,    2,    2,     4 },        /* 216   108   54    27      42  */
 #endif
-#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+#if defined(HAVE_ADJUSTABLE_CPU_FREQ) && CONFIG_CPU != S5L8730
     /* Preserve the qualified intermediate step used when changing between
      * the normal and boosted clocks. */
     { 2,    2,    2,     4 },        /* 108   108   54    27          */
