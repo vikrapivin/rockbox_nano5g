@@ -8,6 +8,19 @@ Installing erases everything on the iPod.
 
 ## 1. Build Rockbox
 
+Rockbox's build expects the `arm-elf-eabi-` toolchain; set it up by
+following the [Rockbox development guide](https://www.rockbox.org/wiki/DevelopmentGuide).
+On a system that has the distribution's `arm-none-eabi-` toolchain instead,
+you can link its tools under the names the build looks for:
+
+```sh
+mkdir -p ~/bin
+for t in /usr/bin/arm-none-eabi-*; do
+    ln -sf "$t" ~/bin/"$(basename "$t" | sed 's/arm-none-eabi/arm-elf-eabi/')"
+done
+export PATH=~/bin:$PATH
+```
+
 Build in its own directory and make the zip:
 
 ```sh
