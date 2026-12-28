@@ -17,7 +17,7 @@
  * KIND, either express or implied.
  *
  ****************************************************************************/
-/* OpenGL ES 1.1 Common profile for Rockbox plugins on the nano 5G GPU.
+/* OpenGL ES 1.1 Common profile for the nano 5G GPU (MBX Lite + VGP Lite).
  * The declarations below are written for this library; the function names and
  * the enum values are those of the public OpenGL ES 1.1 specification. */
 #ifndef GLES_GL_H

@@ -85,8 +85,8 @@ static struct glsl_program scratch;
 
 #ifdef GLES_GLSL
 /* the compiler recurses once per expression and statement level and needs a stack of about 24
- * KiB; the host's run_on_stack hook provides one (a plugin's main stack is 8 KiB). Without the
- * hook it runs on the caller's stack. Only built with GLES_GLSL. */
+ * KiB; the host's run_on_stack hook provides one (a small thread stack may not suffice). Without the
+ * hook it runs on the caller's stack. */
 #define GLES2_COMPILE_STACK (24 * 1024)
 static struct {
     const char *src;
@@ -514,8 +514,12 @@ void glLinkProgram(GLuint program)
     int words = glsl_binary(&p->cp, bin);
     p->version++;
     uint32_t id = 0x80000000u | (uint32_t)(p - pr) << 16 | (p->version & 0xffffu);
-    if (!gles_vp_load(&p->arb, bin, 4 * words, id)) {
-        copy_out("ERROR: the program does not fit the vertex processor\n", sizeof(p->log), NULL, p->log);
+    GLenum err = gles_vp_load(&p->arb, bin, 4 * words, id);
+    if (err) {
+        copy_out(err == GL_OUT_OF_MEMORY ? "ERROR: the program does not fit the slots beside the base set\n" :
+                 "ERROR: the program does not fit the vertex processor\n", sizeof(p->log), NULL, p->log);
+        if (err == GL_OUT_OF_MEMORY)
+            gles_error(err);
         return;
     }
     p->linked = true;

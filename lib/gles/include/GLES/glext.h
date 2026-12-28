@@ -19,7 +19,7 @@
  ****************************************************************************/
 /* Extensions of the nano 5G OpenGL ES library.
  *
- * GL_ARB_vertex_program (the entry points the iPod OS GL resolves by name),
+ * GL_ARB_vertex_program,
  * with one program format of our own: GL_PROGRAM_FORMAT_VGP_N5G, a VGP Lite binary.
  *
  *   word 0   magic 'N','5','V','P' (0x5056354e)
@@ -59,7 +59,7 @@
 
 #define GLES_VP_MAGIC   0x5056354eu
 #define GLES_VP_HEADER  20                /* words before the instructions */
-#define GLES_VP_SLOTS   128               /* slots 128..255 hold the bound user program */
+#define GLES_VP_SLOTS   256               /* the most instructions of a user program (gles_vp_placement) */
 #define GLES_VP_ENV     96
 #define GLES_VP_LOCAL   31
 

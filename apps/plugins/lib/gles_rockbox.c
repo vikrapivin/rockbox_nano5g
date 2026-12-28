@@ -92,7 +92,7 @@ bool gles_rockbox_platform(struct gles_platform *p)
     PASS(begin_frame); PASS(end_frame); PASS(wait); PASS(get_stats);
     PASS(vp_program); PASS(vp_ranges); PASS(vp_consts); PASS(state); PASS(prim);
     PASS(viewport); PASS(clip_word); PASS(texmem); PASS(set_depth_clear); PASS(vp_epoch); PASS(frame);
-    PASS(set_fog_colour);
+    PASS(set_fog_colour); PASS(vp_load_user);
 #undef PASS
     struct viewport *vp = rb->lcd_set_viewport(NULL);
     p->fb = vp->buffer->fb_ptr;

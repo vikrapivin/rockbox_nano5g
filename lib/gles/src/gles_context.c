@@ -21,9 +21,9 @@
  *
  * GL features that rest on hardware not yet shown working on the unit:
  *   - depth test and depth writes: state word 0 bits 11:9 and 7 and render pair
- *     +0x6dc as the OS writes them, no depth buffer in memory (the OS plan without one);
+ *     +0x6dc, no depth buffer in memory;
  *   - blending against the frame buffer: the source/destination factor codes
- *     of the OS's glBlendFunc; ONE/ZERO, ZERO and ONE_MINUS_SRC_ALPHA as source factor are
+ *     of glBlendFunc; ONE/ZERO, ZERO and ONE_MINUS_SRC_ALPHA as source factor are
  *     device results in one-primitive frames only;
  *   - logic op, partial colour mask (lane mapping inferred);
  *   - culling (header payload bits 18/19; only bit 18 seen removing a primitive);
@@ -33,7 +33,7 @@
  *   - state, constant and program packets between primitives of one frame;
  *   - multi-stage programs and the stage loop with relative constant reads;
  *   - a four-word position (layout nibble 4).
- * Fog works on the unit: state word 0 bits 24 and 23 together, the factor from o2.w,
+ * Fog is device-tested: state word 0 bits 24 and 23 together, the factor from o2.w,
  * GL_FOG_COLOR in render register +0x63c. */
 #include "gles_internal.h"
 
@@ -184,7 +184,7 @@ int gles_ctx_init(const struct gles_gpu_ops *gpu)
 }
 
 /* GL_FOG_COLOR for render register +0x63c: each channel clamped to 0..1 and scaled to a byte,
- * packed 0xAARRGGBB (alpha forced to 0x80, as the OS does); the driver swaps R and B, so the
+ * packed 0xAARRGGBB (alpha forced to 0x80); the driver swaps R and B, so the
  * register gets R in bits 7:0 as the frame buffer does */
 static uint32_t fog_rgba(void)
 {

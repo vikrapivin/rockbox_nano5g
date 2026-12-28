@@ -27,6 +27,10 @@
  * rows it drew; the marked rows are sent with update_rect (rows closer than DISPLAY_GAP as one
  * rectangle: a panel update has a fixed cost per rectangle). */
 #include "gles_internal.h"
+#ifndef GLES_NO_DRIVER
+#include "mbx.h"
+#include "mbx_gles.h"
+#endif
 
 #define C gles_c
 #define MAX_ROWS    512
@@ -148,13 +152,25 @@ static void present(int fb)
 }
 
 /* ---- open, close, frames ---- */
-int gles_open(const struct gles_platform *p, void *mem, size_t size)
+int gles_open(const struct gles_platform *pp, void *mem, size_t size)
 {
     const struct gles_gpu_ops *g;
+    struct gles_platform lp;
+    const struct gles_platform *p = &lp;
     int rc;
     if (opened)
         gles_close();
-    if (!p || !p->fb || !p->update_rect || !p->usec || p->width <= 0 || p->height <= 0 || p->stride < p->width)
+    if (!pp)
+        return GLES_GPU_E_NODEV;
+    lp = *pp;
+#ifndef GLES_NO_DRIVER
+    /* the library's own core driver (driver/) unless the host passes another */
+    if (!lp.gpu.init)
+        lp.gpu = *mbx_gles_ops();
+    if (!lp.usec)
+        lp.usec = mbx_usec;
+#endif
+    if (!p->fb || !p->update_rect || !p->usec || p->width <= 0 || p->height <= 0 || p->stride < p->width)
         return GLES_GPU_E_NODEV;
     g = &p->gpu;
     if (!g->init || !g->shutdown || !g->alive || !g->caps || !g->arena_size || !g->begin_frame ||

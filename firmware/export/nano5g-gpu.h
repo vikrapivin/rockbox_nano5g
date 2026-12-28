@@ -125,6 +125,8 @@ struct n5gpu_texmem {
     uint32_t size;              /* bytes (0: no texture memory in this arena) */
 };
 
+struct vgp_set;                                 /* lib/gles/include/vgp_set.h */
+
 struct n5gpu_api {
     /* mem/size: page-aligned-able RAM from the plugin buffer; w/h: render size (the LCD size) */
     int (*init)(void *mem, size_t size, int w, int h);
@@ -157,9 +159,17 @@ struct n5gpu_api {
      * packet between them): when no state packet was sent since the previous
      * primitive and caps()->batch3d is 0, prim() first repeats state word 0. */
 
-    /* instruction packet 0x9: count two-word instructions into slots first..first+count-1 */
+    /* Vertex programs. Instruction memory holds a program set (vgp_set.h): the base set is the
+     * set of the build's program list (vgp-set.h) unless vp_load_set() names another. The driver
+     * loads the base set into slots 0.. in the first frame that needs it and again after a core
+     * reset or a user program's set; its own draws use its kernels in the built-in set (they
+     * return N5GPU_E_STATE while another base set is loaded). */
+
+    /* instruction packet 0x9: count two-word instructions into slots first..first+count-1 (a
+     * user program beside the base set: first >= the base set's slots) */
     int (*vp_program)(unsigned first, const uint32_t *ins, unsigned count);
-    /* range-word packet 0x8: one range word per set bit of stage_mask, lowest stage first */
+    /* range-word packet 0x8: one range word per set bit of stage_mask, lowest stage first; the
+     * base set is loaded first when the slots hold something else */
     int (*vp_ranges)(uint32_t stage_mask, const uint32_t *ranges);
     /* constant packet 0xa: count vec4 (4 words each) into c[first]..c[first+count-1] */
     int (*vp_consts)(unsigned first, const uint32_t *vec4, unsigned count);
@@ -179,13 +189,22 @@ struct n5gpu_api {
     /* render pair +0x6dc: depth clear value (float bits) | 1, from the next frame on (default 0) */
     void (*set_depth_clear)(uint32_t bits);
     /* changes whenever program memory, range words or constants may no longer hold what the
-     * caller uploaded (core reset, or the draw_tris/draw_strip/fill_rect/clear programs) */
+     * caller uploaded (core reset, a new base set, a user program's set, or the
+     * draw_tris/draw_strip/fill_rect/clear programs) */
     uint32_t (*vp_epoch)(void);
     /* the frame buffer fb as the core wrote it (A:B:G:R words, width x height), after wait() */
     const uint32_t *(*frame)(int fb);
     /* render register +0x63c: fog colour 0xAARRGGBB from the next frame on (default 0); the
      * register takes it with R and B swapped, R in bits 7:0 as in the frame buffer */
     void (*set_fog_colour)(uint32_t rgba);
+    /* the base set from the next frame on; NULL: the built-in set. Valid after init(). */
+    int (*vp_load_set)(const struct vgp_set *set);
+    /* run program handle of the base set: its stage's range word with passes (1..16) */
+    int (*vp_use)(unsigned handle, unsigned passes);
+    /* a user program as a set of its own: count instructions into slots 0.., and all 16 range
+     * words (the stages of stage_mask from ranges, lowest stage first; the others empty). The
+     * base set is loaded again by the next vp_ranges() / vp_use() / driver draw. */
+    int (*vp_load_user)(const uint32_t *ins, unsigned count, uint32_t stage_mask, const uint32_t *ranges);
 };
 
 extern const struct n5gpu_api nano5g_gpu_api;

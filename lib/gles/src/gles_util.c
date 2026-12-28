@@ -19,7 +19,7 @@
  ****************************************************************************/
 /* Memory helpers (gles_util.h). Byte loops written so the compiler cannot turn them into calls
  * of memset/memcpy/memmove (which the library does not have): the attribute below and the
- * -fno-tree-loop-distribute-patterns of the make fragment. */
+ * -fno-tree-loop-distribute-patterns of the Makefile. */
 #include "gles_util.h"
 #include <stdint.h>
 

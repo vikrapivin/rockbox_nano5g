@@ -25,7 +25,17 @@ ifneq ($(filter fmssasm,$(TOOLSET)),)
   include $(FIRMDIR)/target/arm/s5l8702/ipodnano4g/fmss/fmss.make
 endif
 ifneq ($(filter vgpasm,$(TOOLSET)),)
-  include $(FIRMDIR)/target/arm/s5l8702/ipodnano5g/mbx/mbx.make
+  # The VGP Lite program set: the program list of lib/gles (vgp/programs.h) packed by tools/vgpasm
+  # into $(BUILDDIR)/vgp-set.h. The GPU driver (mbx-nano5g.c) and the OpenGL ES library share it
+  # (found through -I$(BUILDDIR)).
+  VGP_LIST := $(ROOTDIR)/lib/gles/vgp/programs.h
+  VGP_SET_HDR := $(BUILDDIR)/vgp-set.h
+
+$(VGP_SET_HDR): $(VGP_LIST) $(wildcard $(ROOTDIR)/lib/gles/vgp/*.s) $(TOOLSDIR)/vgpasm
+	$(call PRINTS,VGPASM $(@F))$(TOOLSDIR)/vgpasm -l $(VGP_LIST) -o $@
+
+  CLEANOBJS += $(VGP_SET_HDR)
+  GENERATED_HEADERS += $(VGP_SET_HDR)
 endif
 ifeq ($(MODELNAME),ipodnano5g)
   include $(FIRMDIR)/target/arm/s5l8702/ipodnano5g/venc/venc.make

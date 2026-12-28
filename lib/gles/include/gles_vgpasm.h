@@ -6,7 +6,7 @@
  *   Firmware   |____|_  /\____/ \___  >__|_ \|___  /\____/__/\_ \
  *                     \/            \/     \/    \/            \/
  *
- * Copyright (C) 2026 by Viktor Krapivin
+ * Copyright (C) 2026 Viktor Krapivin
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -17,7 +17,6 @@
  * KIND, either express or implied.
  *
  ****************************************************************************/
-
 /* Assembler and disassembler of the nano 5G VGP Lite vertex-processor instruction set.
  *
  * An instruction is two 32-bit words. The text syntax is one instruction per line:

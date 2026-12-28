@@ -16,42 +16,14 @@
  * This software is distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY
  * KIND, either express or implied.
  *
- * The pixel stage: the fragment record (struct gles_frag) and the words built from it.
- *
- * State word 0 and 1 follow the OS state builder, bit for bit:
- *   blend off            0x22000000 (blend on with ONE/ZERO)
- *   blend on             0x02000000 | src << 29 | dst << 26 (codes of the OS glBlendFunc,
- *                        ZERO 0, ONE 1, DST_COLOR / SRC_COLOR 2, ONE_MINUS_
- *                        3, SRC_ALPHA 4, ONE_MINUS_SRC_ALPHA 5, DST_ALPHA 6, ONE_MINUS_DST_ALPHA
- *                        7; SRC_ALPHA_SATURATE = bit 5); ONE/ZERO adds nothing, ZERO/ONE sets
- *                        bit 8 (colour write off), anything else bit 13 (frame buffer read)
- *   logic op on          0x40000000 | (op - GL_CLEAR) << 26; COPY nothing more, NOOP bit 8,
- *                        others bit 13
- *   depth test           (func - GL_NEVER) << 9 | (mask ? 0 : 0x80); off: 0xe80
- *   colour mask          partial: bit 14; none written: bit 8 (the per-channel bits go to
- *                        texture word 0 bits 8:5, see below)
- *   alpha test           word 1 = (func - GL_NEVER) << 29 | ref8 << 21 and bit 14; a test that
- *                        always passes is dropped, one that never passes sets bits 7 and 8
- *   fog                  bits 24 and 23 together (factor from o2.w, colour register +0x63c)
- *   shading              bit 22 smooth, bit 21 always (initial 0x600000)
- *   texture units        bits 19:17 the unit count, bit 16 with two units
- * Texture block: word 0 wrap S/T (31:30, 29:28: 0 repeat, 2 clamp), log2
- * sizes - 3 (27:24, 23:20), format (17:14), mip field 0xb (12:9), colour mask (8:5); word 1
- * device address >> 7, bit 31 linear; word 2 the environment word of the OS table
- * (indexed by unit, format class and mode).
- *
- * Channel order: this library packs colours so that red lands in the frame-buffer byte 0
- * (the R lane of the 0x14 format as gpu present() reads it). The OS packs them the other way
- * round (its byte 0 is blue), so the OS's per-channel bits are mapped by lane: the lane of
- * byte n is masked by bit 5 + n (device), i.e. red bit 5, green 6, blue 7, alpha 8.
  ****************************************************************************/
 #include "gles_internal.h"
 
 #define C gles_c
 
 /* environment words: [unit][class A, L, LA, RGB, RGBA][MODULATE, DECAL, BLEND, REPLACE, ADD]
- * (class from the texture format, mode index from the OS glTexEnv). Device: only
- * unit 0 RGB MODULATE (0x86086610) has drawn. */
+ * (class from the texture format, mode from glTexEnv). Device: only unit 0 RGB MODULATE
+ * (0x86086610) has drawn. */
 static const uint32_t env_words[2][5][5] = {
     { { 0xc6084610, 0xc6087610, 0xc6084610, 0xc6087610, 0xc6084610 },
       { 0x86086610, 0xd6086610, 0x84e06610, 0xd6086610, 0xc6806610 },
@@ -65,8 +37,8 @@ static const uint32_t env_words[2][5][5] = {
       { 0x8e084e10, 0xb3846e10, 0x8ce04e10, 0xd6087610, 0xce804e10 } },
 };
 
-/* the OS's colour-mask-only texture block (no texture unit, partial colour mask):
- * word 0 0xa0015600 | mask, word 2 the RGB MODULATE word */
+/* the colour-mask-only texture block (no texture unit, partial colour mask:
+ *): word 0 0xa0015600 | mask, word 2 the RGB MODULATE word */
 #define MASK_ONLY_W0  0xa0015600u
 #define MASK_ONLY_ENV 0x86086610u
 
@@ -135,7 +107,7 @@ static int env_index(GLenum mode)
     return 0;
 }
 
-/* GL_BLEND environment colour into state word 1 bits 20:0 as the OS packs it
+/* GL_BLEND environment colour into state word 1 bits 20:0
  * (A6 << 15 | c5 << 10 | c5 << 5 | c5), lanes in this library's order */
 static uint32_t env_color(const GLfloat *c)
 {
@@ -233,7 +205,7 @@ void gles_frag_build(const struct gles_frag *f, struct gles_gpu_state *hw, uint3
         units++;
     }
     if (!units && cmask && cmask != 0x1e0u) {
-        /* a partial colour mask without a texture: the OS's mask-only block */
+        /* a partial colour mask without a texture: the mask-only block */
         tex0[0] = MASK_ONLY_W0 | cmask;
         tex0[1] = 0;
         tex0[2] = MASK_ONLY_ENV;

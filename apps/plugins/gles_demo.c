@@ -35,7 +35,7 @@
 #include "lib/gles_rockbox.h"
 #include "GLES/gl.h"
 #include "GLES/glext.h"
-#include "gles-vgp.h"
+#include "gles-waves.h"
 
 #define NSCENES 5
 #define TORUS_U 24
@@ -225,24 +225,24 @@ static void make_program(void)
     glGenProgramsARB(1, &prog_waves);
     glBindProgramARB(GL_VERTEX_PROGRAM_ARB, prog_waves);
     glProgramStringARB(GL_VERTEX_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB, (GLsizei)rb->strlen(waves_src), waves_src);
-    /* the in-library assembler against the host assembler's words (gles-vgp.h, assembled by tools/vgpasm) */
-    static uint32_t bin[GLES_VP_HEADER + 2 * GV_WAVES_COUNT];
+    /* the in-library assembler against the host assembler's words (gles-waves.h, assembled by tools/vgpasm) */
+    static uint32_t bin[GLES_VP_HEADER + 2 * GW_SLOTS];
     memset(bin, 0, sizeof(bin));
     bin[0] = GLES_VP_MAGIC;
     bin[1] = 1;
-    bin[2] = GV_WAVES_COUNT;
+    bin[2] = GW_SLOTS;
     bin[3] = 1u << 4;
-    bin[4 + 4] = (uint32_t)(GV_WAVES_COUNT - 1) << 8;
-    memcpy(&bin[GLES_VP_HEADER], gv_waves, sizeof(gv_waves));
+    bin[4 + 4] = (uint32_t)(GW_SLOTS - 1) << 8;
+    memcpy(&bin[GLES_VP_HEADER], gw_words, sizeof(gw_words));
     const uint32_t *words = NULL;
     int n = gles_program_words(prog_waves, &words);
-    asm_match = n == GV_WAVES_COUNT && words && !memcmp(words, gv_waves, sizeof(gv_waves));
+    asm_match = n == GW_SLOTS && words && !memcmp(words, gw_words, sizeof(gw_words));
     /* the binary format: the same words with the header of glext.h */
     GLuint check;
     glGenProgramsARB(1, &check);
     glBindProgramARB(GL_VERTEX_PROGRAM_ARB, check);
     glProgramStringARB(GL_VERTEX_PROGRAM_ARB, GL_PROGRAM_FORMAT_VGP_N5G, (GLsizei)sizeof(bin), bin);
-    asm_match = asm_match && glGetError() == GL_NO_ERROR && gles_program_words(check, &words) == GV_WAVES_COUNT;
+    asm_match = asm_match && glGetError() == GL_NO_ERROR && gles_program_words(check, &words) == GW_SLOTS;
     glDeleteProgramsARB(1, &check);
     glBindProgramARB(GL_VERTEX_PROGRAM_ARB, prog_waves);
 }

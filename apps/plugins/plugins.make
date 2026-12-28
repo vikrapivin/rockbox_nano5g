@@ -76,7 +76,7 @@ PLUGIN_LIBS := $(PLUGINLIB) $(PLUGINBITMAPLIB) $(SETJMPLIB) $(FIXEDPOINTLIB)
 # the OpenGL ES library (lib/gles): only these plugins link it
 include $(ROOTDIR)/lib/gles/gles.make
 $(BUILDDIR)/apps/plugins/gles_demo.rock $(BUILDDIR)/apps/plugins/gles2_demo.rock $(BUILDDIR)/apps/plugins/gpu_swarm.rock $(BUILDDIR)/apps/plugins/gpu_vortex.rock $(BUILDDIR)/apps/plugins/gpu_shardfall.rock: $(GLESLIB)
-$(BUILDDIR)/apps/plugins/gles_demo.o $(BUILDDIR)/apps/plugins/gles2_demo.o: $(GLES_VGP_HDR)
+$(BUILDDIR)/apps/plugins/gles_demo.o: $(GLES_WAVES_HDR)
 
 # gles2_demo's vertex shaders (apps/plugins/gles2_demo/*.vert) compiled at build time by tools/glslc into
 # GL_SHADER_BINARY_VGP_N5G binaries (gles2_demo_shaders.h in $(BUILDDIR), found through -I$(BUILDDIR))

@@ -16,14 +16,13 @@
 ; KIND, either express or implied.
 ;
 
-; Demo user program (GL_ARB_vertex_program path, slots relative to the program): a grid of
+; Example user program (GL_ARB_vertex_program path, slots relative to the program): a grid of
 ; (x, z) points displaced in y by two travelling waves, coloured by height. Inputs: v0 =
 ; (x, 0, z), env c0..c3 = MVP rows, c4 = (k1, k2, amplitude, 0.5), c5 = phase (t1, t2, 0, 0),
 ; c6 = colour low, c7 = colour high - low, c8 = (1/6, 1/120, 1/5040, 0.5), c9 = (2pi,
 ; 1/(2pi), pi, 1/362880). Sine by range reduction (frc) to [-pi, pi) and its odd series to x^9;
 ; c4.w = 1/(4 amplitude) maps the height to 0..1 for the colour.
 .stage 4
-.first 0
 .cbase 0
 mul r1, v0.x, c4.x
 mad r1.x, v0.z, c4.y, r1.x

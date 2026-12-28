@@ -36,7 +36,11 @@
  * go through a temporary), scalar operations read lane w of the swizzled source, a relative
  * constant read comes 3 or more instructions after its arl (op00 no-ops are inserted when
  * nothing else fits), r14 reads zero, r14/r15 are never written, temporaries r0..r13, at most
- * 128 instructions (slots 128..255) and constants c0..c126. */
+ * 128 instructions and constants c0..c126. */
+#ifdef GLSL_HOST
+#include <stdio.h>
+#include <stdlib.h>
+#endif
 #include "gles_glsl.h"
 #include "gles_util.h"
 
@@ -237,6 +241,16 @@ static struct {
     int logsize, loglen;
     void *fail[5];              /* __builtin_setjmp buffer */
 } S;
+
+/* ---- stack depth (host builds measure it) ---- */
+#ifdef GLSL_HOST
+static char *stack_top;
+size_t glsl_stack_max;
+#define STACK_PROBE() do { char probe_; size_t d_ = (size_t)(stack_top - &probe_); \
+                           if (d_ > glsl_stack_max) glsl_stack_max = d_; } while (0)
+#else
+#define STACK_PROBE() ((void)0)
+#endif
 
 /* ---- errors ---- */
 /* the message texts have at most one %s or %d: formatted here, so no libc */
@@ -3454,6 +3468,7 @@ NOINL static void gen_binary(struct val *r, int op, struct val *a, struct val *b
 
 static struct val *gx(int n)
 {
+    STACK_PROBE();
     struct node *x = &ND(n);
     int line = x->line;
     S.cur_line = line;
@@ -3682,6 +3697,7 @@ static struct jent *tl_push(int slot, const struct val *v)
 /* run the continuation (rest of the enclosing lists) down to and including level bottom */
 static int run_cont(int bottom)
 {
+    STACK_PROBE();
     int lv = S.nlv - 1;
     for (;;) {
         int rest = S.lv_next[lv], par = S.lv_par[lv];
@@ -4338,8 +4354,7 @@ static void resolve(struct opnd *o)
  * The instructions are encoded in order; before the first relative read of a new address
  * version an arl goes in as early as its source allows. When fewer than two instructions
  * separate it from that read, later independent instructions are moved up into the gap, and
- * op00 no-ops fill what remains (a read 1 or 2 instructions after the arl stops
- * the vertex processor). */
+ * op00 no-ops fill what remains. */
 
 static int src_lane(const struct opnd *o, int comp)
 {
@@ -4675,11 +4690,39 @@ static void emit_outputs(struct glsl_program *p)
     }
 }
 
+#ifdef GLSL_HOST
+#include <stdlib.h>
+static void dump_ir(const char *title)
+{
+    if (!getenv("GLSL_DEBUG"))
+        return;
+    static const char *const kn[] = { "zero", "t", "v", "lit", "u", "urel", "c", "crel" };
+    fprintf(stderr, "---- %s\n", title);
+    for (int i = 0; i < S.nins; i++) {
+        struct ins *x = &S.ins[i];
+        if (x->dk == DK_DEAD) continue;
+        fprintf(stderr, "%3d op%02x %s%d.%x <-", i, x->op, x->dk == DK_OUT ? "o" : "t", x->d, x->dmask);
+        for (int k = 0; k < x->ns; k++) {
+            const struct opnd *o = &x->s[k];
+            fprintf(stderr, " %s%s%d.%d%d%d%d", o->neg ? "-" : "", kn[o->kind], o->idx, o->sw[0], o->sw[1], o->sw[2], o->sw[3]);
+        }
+        fprintf(stderr, "\n");
+    }
+}
+#else
+#define dump_ir(t) ((void)0)
+#endif
+
 bool glsl_compile(const char *src, int len, const struct glsl_binding *b, int nb,
                   struct glsl_program *p, char *log, int logsize)
 {
     gles_memset(&S, 0, sizeof(S));
     gles_memset(p, 0, sizeof(*p));
+#ifdef GLSL_HOST
+    char top_;
+    stack_top = &top_;
+    glsl_stack_max = 0;
+#endif
     gles_memset(&zop, 0, sizeof(zop));
     S.log = log;
     S.logsize = logsize;
@@ -4721,6 +4764,7 @@ bool glsl_compile(const char *src, int len, const struct glsl_binding *b, int nb
     S.fn[main_id].active = 1;
     gen_list(ND(S.fn[main_id].body).a);
     emit_outputs(p);
+    dump_ir("generated");
     copy_prop();
     cse();
     dce();
@@ -4734,6 +4778,7 @@ bool glsl_compile(const char *src, int len, const struct glsl_binding *b, int nb
         for (int k = 0; k < x->ns; k++) resolve(&x->s[k]);
     }
     for (int v = 0; v < S.narl; v++) resolve(&S.arl[v].src);
+    dump_ir("optimised");
     regalloc();
     encode(p);
     /* tables */

@@ -18,12 +18,10 @@
  *
  ****************************************************************************/
 /* Texture objects. Every GL format is converted on the CPU into format 6 (ARGB8888, 32 bits,
- * drawn on the unit) in the Morton order of the OS's conversion (y on
- * even bits, x on odd bits, the extra bits of the longer side above them; textures smaller
- * than 8 texels are replicated up to 8). The texel word is A << 24 | B << 16 | G << 8 | R:
+ * drawn on the unit) in Morton order. The texel word is A << 24 | B << 16 | G << 8 | R:
  * texel byte n reaches frame-buffer byte n, byte 0 being this library's red lane.
  * The GL format keeps its environment class (A, L, LA, RGB, RGBA), which selects the
- * environment word as in the OS. Level 0 only: mip levels are accepted and not stored. */
+ * environment word. Level 0 only: mip levels are accepted and not stored. */
 #include "gles_internal.h"
 
 #define C gles_c

@@ -1,27 +1,37 @@
-VGP Lite vertex programs of the OpenGL ES library
-=================================================
+VGP Lite vertex programs of the driver and the OpenGL ES library
+================================================================
 
-The .s files here are the built-in vertex programs of the library (lib/gles/src): the
-fixed-function stage programs of the OpenGL ES 1.1 pipeline and one demo program. They are
-assembled during the build by the host tool vgpasm (lib/gles/tools/vgpasm.c, a thin main around
-the library's own assembler src/vgp_asm.c; tools/configure lists it in the nano 5G toolset and
-lib/gles/gles.make runs it) into $(BUILDDIR)/gles-vgp.h: one static array gv_<name> per file and
-the macros GV_<NAME>_STAGE, _FIRST, _COUNT and _CBASE. Edit the sources.
+programs.h is the program list: every vertex program the driver (driver/) and the library (src/)
+run, in run order, and the constant blocks they read. The build turns it into one program set
+($(BUILD)/vgp-set.h, see include/vgp_set.h) with the host tool vgpasm (tools/vgpasm.c, a thin main
+around the library's own assembler src/vgp_asm.c; the Makefile runs it):
+
+  VGP_CONST(NAME, n)          n constant entries; blocks get entries from 0 in list order
+  VGP_STEP(NAME, prog, ...)   one stage; steps get stages from 1 in list order (the order the
+                              vertex processor runs them in); the programs of a step are
+                              alternatives, each in its own slots; prog is vgp/prog.s
+
+The programs are packed into instruction slots from 0 in list order. The generated header holds a
+handle per program (VGP_<PROG>), the stage of each step (VGP_STAGE_<STEP>), the first entry and
+size of each block (VGP_C_<NAME>, VGP_C_<NAME>_N), the slots used (VGP_SLOTS) and the set itself
+(vgp_set, vgp_progs). The build fails when the set needs more than 256 slots, 15 stages or 128
+constant entries, when a program names an unknown block, or when a program sets its own stage.
+Edit the list and the sources; a build may use another list (make VGP_LIST=...).
 
 Source syntax (the same text GL_PROGRAM_FORMAT_ASCII_ARB takes; gles_vgpasm.h):
   one instruction per line, ';' or '#' starts a comment; comment-only lines are the
   program's description in the generated header
-  dp4 r3.x, v0, c0        destination o0..o15 / r0..r15 with a write mask (.xz)
-  mul o1, -r2.zyxw, c4.y  sources v0..v15, r0..r15, c0..c127, c[a0+N]; '-' negates;
-                          swizzle of one or four lanes; one constant register per instruction
+  dp4 r3.x, v0, c[MVP]    destination o0..o15 / r0..r15 with a write mask (.xz)
+  mul o1, -r2.zyxw, c4.y  sources v0..v15, r0..r15, c0..c127, c[NAME] / c[NAME+k] (a block of the
+                          list), c[a0+N]; '-' negates; swizzle of one or four lanes; one constant
+                          register per instruction
   arl a0, r12             address register load (a0 is written only by arl)
 Operations: mov add mad mul rcp rsq dp3 dp4 min max slt sge exp log lit dst frc arl ex2 lg2.
-Directives:
-  .stage N   the stage (0..15, default 2) the instructions belong to; a file is one stage
-  .first N   slot of the first instruction in the core's program memory (the tool's own
-             directive; user programs of the ASCII path are placed at slot 128 by the library)
-  .cbase N   constant base of the stage (0..112, a multiple of 16)
-  .loop N    loop count of the stage (1..16)
+Directive of a listed program:
+  .cbase N   constant base of its stage (0..112, a multiple of 16; default 0): cN reads entry
+             N + base
+User programs (GL_ARB_vertex_program text, waves.s) also take .stage N (the stage, 0..15,
+default 2) and .loop N (passes, 1..16): they are sets of their own.
 
 Encoding (two 32-bit words per instruction):
   w0  [4:0] operation (01 mov, 02 add, 03 mad, 04 mul, 05 rcp, 06 rsq, 07 dp3, 08 dp4, 09 min,
@@ -34,28 +44,33 @@ Encoding (two 32-bit words per instruction):
       (0 o, 1 r)
 Rules the programs keep: one constant per instruction; scalar operations read lane w of the
 swizzled source; a relative constant read comes 3 or more instructions after its arl; r14 reads
-zero; r14/r15 are not written; at most 128 instructions per user program.
+zero; r14/r15 are not written.
 
-Programs (stage = pipeline stage, slots in program memory):
-  clear      1  glClear: a full-target quad in the colour c127
-  xform      2  position to clip space, near/far distances, current colour
-  xformc     2  as xform with the colour array
-  eyepos     3  eye-space position
-  normal     6  eye-space normal, material, first light
-  normalc    6  as normal with GL_COLOR_MATERIAL and a colour array
-  normalize  7  unit normal
-  dirlight   8  one directional light per loop pass
-  poslight   9  one positional or spot light per loop pass
-  litout    10  lit colour out
-  tex0      12  unit 0 texture coordinates, identity matrix
-  tex0m     12  unit 0 through the texture matrix
-  tex1      13  unit 1, identity matrix
-  tex1m     13  unit 1 through its texture matrix
-  foglin    14  GL_LINEAR fog
-  fogexp    14  GL_EXP fog
-  fogexp2   14  GL_EXP2 fog
-  waves     4   demo user program: a grid displaced by two travelling waves
+Programs of the list (step = stage in list order):
+  pass2d     D2D        driver 2-D pass-through
+  sprite2d   D2D        driver 2-D transform
+  flat3d     D3D        driver 3-D, colour per vertex
+  lit3d      D3D        driver 3-D, one directional light
+  clear      CLEAR      glClear: a full-target quad in the colour c[CLEAR]
+  xform      POSITION   position to clip space, near/far distances, current colour
+  xformc     POSITION   as xform with the colour array
+  eyepos     EYEPOS     eye-space position (left in r0 for the light and fog steps)
+  normal     NORMAL     eye-space normal, material, first light
+  normalc    NORMAL     as normal with GL_COLOR_MATERIAL and a colour array
+  normalize  NORMALIZE  unit normal
+  dirlight   DIRLIGHT   one directional light per pass
+  poslight   POSLIGHT   one positional or spot light per pass
+  litout     LITOUT     lit colour out
+  tex0       TEX0       unit 0 texture coordinates, identity matrix
+  tex0m      TEX0       unit 0 through the texture matrix
+  tex1       TEX1       unit 1, identity matrix
+  tex1m      TEX1       unit 1 through its texture matrix
+  foglin     FOG        GL_LINEAR fog
+  fogexp     FOG        GL_EXP fog
+  fogexp2    FOG        GL_EXP2 fog
+Not in the list: waves.s, an example user program (a grid displaced by two travelling waves).
 
-Command line (also buildable with a plain cc: cc -I lib/gles/include lib/gles/tools/vgpasm.c
-lib/gles/src/vgp_asm.c -o vgpasm):
-  vgpasm [-p prefix] [-c out.c] [-h out.h] [-s out.h] [-b out.bin] [-v] prog.s ...
+Command line (also buildable with a plain cc: cc -I include tools/vgpasm.c src/vgp_asm.c
+-o vgpasm):
+  vgpasm -l LIST -o OUT.h [-p PREFIX] [-v]     the list -> the program set
+  vgpasm [-v] [-b OUT.bin] PROG.s              one program (a user program): check, raw words
