@@ -820,7 +820,11 @@ int ft_enter(struct tree_context* c)
 
 #ifdef IPOD_NANO5G
                 if (video_mp4)
+#ifdef HAVE_HW_VIDEO_DECODER
+                    plugin = VIEWERS_DIR "/h264_player.rock";
+#else
                     plugin = VIEWERS_DIR "/nanovideo.rock";
+#endif
                 else
 #endif
                     plugin = filetype_get_plugin(file->attr, plugin_path, sizeof(plugin_path));
