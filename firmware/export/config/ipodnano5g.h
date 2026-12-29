@@ -63,6 +63,14 @@
 /* define this to enable JPEG decoding */
 #define HAVE_JPEG
 
+/* Hardware video decoders and display of the S5L8730 slice engine */
+#ifndef SIMULATOR
+#define HAVE_HW_VIDEO_DECODER (VIDEO_H264 | VIDEO_MPEG4)
+#ifndef BOOTLOADER
+#define HAVE_HW_VIDEO_DISPLAY
+#endif
+#endif
+
 /* define this if you can invert the colours on your LCD */
 //#define HAVE_LCD_INVERT
 

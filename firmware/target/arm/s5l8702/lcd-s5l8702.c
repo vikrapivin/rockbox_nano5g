@@ -701,9 +701,10 @@ static bool video_transfer_busy(void)
     }
     return true;
 }
-static int present_nv12_planes(const uint8_t *luma,const uint8_t *chroma,unsigned pitch,
-                               unsigned width,unsigned height,
-                               unsigned sar_num,unsigned sar_den)
+static int present_planes(const uint8_t *luma,const uint8_t *chroma,unsigned pitch,
+                          unsigned width,unsigned height,
+                          unsigned sar_num,unsigned sar_den,
+                          const struct n5video_placement *placement)
 {
     if(lcd_in_panic) return -1;
     mutex_lock(&lcd_mutex);
@@ -717,7 +718,8 @@ static int present_nv12_planes(const uint8_t *luma,const uint8_t *chroma,unsigne
         composed_failed=false;result=-1;
     } else if(!lcd_fault && lcd_ispowered && displaylcd_wait_dma() && composed_wait()) {
         extern uint8_t lcd_id[4];
-        if(n5video_prepare_planes(luma,chroma,pitch,width,height,sar_num,sar_den,lcd_id[2])) {
+        if(placement ? n5video_prepare_placed(luma,chroma,pitch,width,height,placement,lcd_id[2])
+                     : n5video_prepare_planes(luma,chroma,pitch,width,height,sar_num,sar_den,lcd_id[2])) {
             /* Hold the composed transfer, select full-panel
              * GRAM, then release. Source ownership lasts until the next
              * submission/finish; all ordinary LCD users drain it first. */
@@ -733,6 +735,22 @@ static int present_nv12_planes(const uint8_t *luma,const uint8_t *chroma,unsigne
     }
     mutex_unlock(&lcd_mutex);
     return result;
+}
+static int present_nv12_planes(const uint8_t *luma,const uint8_t *chroma,unsigned pitch,
+                               unsigned width,unsigned height,
+                               unsigned sar_num,unsigned sar_den)
+{
+    return present_planes(luma,chroma,pitch,width,height,sar_num,sar_den,NULL);
+}
+static int present_nv12_placed(const uint8_t *luma,const uint8_t *chroma,unsigned pitch,
+                               unsigned width,unsigned height,
+                               const struct n5video_placement *placement)
+{
+    return present_planes(luma,chroma,pitch,width,height,1,1,placement);
+}
+static int placed_supported(unsigned width,unsigned height,const struct n5video_placement *placement)
+{
+    return n5video_placed_supported(width,height,placement);
 }
 static int present_nv12_frame(const uint8_t *nv12,unsigned width,unsigned height,
                               unsigned sar_num,unsigned sar_den)
@@ -777,9 +795,16 @@ static int nv12_supported(unsigned width,unsigned height,unsigned sar_num,unsign
 {
     return n5video_supported(width,height,sar_num,sar_den);
 }
+#ifdef HAVE_HW_VIDEO_DISPLAY
+extern struct n5video_options n5video_display_options;
+#define N5VIDEO_OPTIONS &n5video_display_options
+#else
+#define N5VIDEO_OPTIONS NULL
+#endif
 const struct n5video_api nano5g_video_api={
     finish_camera_frame,present_rgb565_frame,
-    present_nv12_frame,nv12_supported,present_nv12_planes
+    present_nv12_frame,nv12_supported,present_nv12_planes,
+    present_nv12_placed,placed_supported,N5VIDEO_OPTIONS
 };
 #endif
 

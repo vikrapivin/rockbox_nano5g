@@ -22,6 +22,7 @@
 #define VIDEO_DISPLAY_NANO5G_H
 #include <stdbool.h>
 #include <stdint.h>
+#include "nano5g-video.h"
 /* Internal, serialized by the LCD mutex. prepare changes compositor state;
  * every successful prepare must be paired with finish, including timeouts. */
 bool n5video_supported(unsigned width, unsigned height, unsigned sar_num, unsigned sar_den);
@@ -29,6 +30,12 @@ bool n5video_supported(unsigned width, unsigned height, unsigned sar_num, unsign
 bool n5video_prepare_planes(const uint8_t *luma, const uint8_t *chroma, unsigned pitch,
                             unsigned width, unsigned height,
                             unsigned sar_num, unsigned sar_den, unsigned panel_id);
+/* The same into a caller-chosen panel rectangle */
+bool n5video_placed_supported(unsigned width, unsigned height,
+                              const struct n5video_placement *placement);
+bool n5video_prepare_placed(const uint8_t *luma, const uint8_t *chroma, unsigned pitch,
+                            unsigned width, unsigned height,
+                            const struct n5video_placement *placement, unsigned panel_id);
 void n5video_finish(bool complete);
 void n5video_invalidate(void);
 #endif

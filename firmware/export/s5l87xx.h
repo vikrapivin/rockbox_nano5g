@@ -1923,7 +1923,7 @@ Information for them was gathered solely by reverse-engineering Apple's firmware
  * taps, 9 half phases of 10-bit taps summing to 128, one bank for each of
  * two filter units), converts colour with a 3x3 matrix of 12-bit
  * coefficients (512 = 1.0) and writes the destination rectangle. */
-#if CONFIG_CPU == S5L8720
+#if CONFIG_CPU == S5L8720 || CONFIG_CPU == S5L8730
 #define SCALER2D_BASE       0x39000000
 #define SCALER2D_REG(off)   (*((REG32_PTR_T)(SCALER2D_BASE + (off))))
 

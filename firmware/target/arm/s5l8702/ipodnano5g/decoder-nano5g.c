@@ -35,6 +35,7 @@ static struct semaphore completion;
 static uint32_t saved_bus;
 static struct n5avc_status diagnostics;
 static volatile unsigned irq_count;
+static const struct n5avc_slice *in_flight;  /* started, not yet completed */
 static void decoder_status(struct n5avc_status *out) { *out=diagnostics; }
 int nano5g_avc_is_open(void) { return opened; }
 static int snapshot(int result)
@@ -80,6 +81,7 @@ static bool core_reset(void)
 static void decoder_close(void)
 {
     if (!opened) return;
+    in_flight=NULL;
     VIC1INTENCLEAR=IRQ_BIT;
     REG(0x10c0)=0;
     reset(REG(0x1004)|0x7ff);
@@ -223,25 +225,22 @@ static void scaling(const struct n5avc_slice *s)
     for (unsigned k=0;k<6;k++)
         for (unsigned i=0;i<16;i++) REG(0x2a00+0x40*k+4*i)=s->scaling4[k][i];
 }
-static int decoder_decode(const struct n5avc_slice *s)
+static void plane_bytes(const struct n5avc_slice *s,size_t *y,size_t *uv,size_t *motion)
 {
-    diagnostics.attempts++;
-    diagnostics.result=N5AVC_INVALID;
-    if (s) { diagnostics.nal_bytes=s->nal_bytes;diagnostics.header_bits=s->header_bits; }
-    if (!opened || !s || !slice_valid(s)) return -1;
+    *y=s->width*ALIGN_UP(s->height,64);
+    *uv=s->width*ALIGN_UP(s->height/2,64);
+    *motion=s->width*ALIGN_UP(s->height/4,64);
+}
+/* Everything up to the engine's start; a failure closes the driver and
+ * returns its code. */
+static int program_slice(const struct n5avc_slice *s,bool retry)
+{
     unsigned used=1u<<s->slot;
     for (unsigned i=0;s->type!=N5AVC_I && i<s->l0_count;i++) used|=1u<<s->ref_slot[0][i];
     for (unsigned i=0;s->type==N5AVC_B && i<s->l1_count;i++) used|=1u<<s->ref_slot[1][i];
-    size_t y=s->width*ALIGN_UP(s->height,64);
-    size_t uv=s->width*ALIGN_UP(s->height/2,64);
-    size_t motion=s->width*ALIGN_UP(s->height/4,64);
-    for(unsigned i=0;i<N5AVC_SLOTS;i++) if(used&(1u<<i)) {
-        const struct n5avc_frame *f=&s->frame[i];
-        if(!plane_valid(&f->y,y)||!plane_valid(&f->uv,uv)||!plane_valid(&f->motion,motion)) return -1;
-    }
+    size_t y,uv,motion;
+    plane_bytes(s,&y,&uv,&motion);
     int result=N5AVC_RESET;
-    bool retry=false;
-again:
     /* Every slice has its own parser reset, NAL window,
      * scalar block, start and completion IRQ. */
     if (!reset((REG(0x1004)&~15u)|12)) goto fail;
@@ -261,10 +260,14 @@ again:
     const struct n5avc_frame *f=&s->frame[s->slot];
     if (s->first_slice && !retry) {
         /* Only CPU-written (zeroed) lines can be dirty; never write back
-         * over planes the engine has already filled for this picture. */
-        commit_dcache_range(f->y.data,y);discard_dcache_range(f->y.data,y);
-        commit_dcache_range(f->uv.data,uv);discard_dcache_range(f->uv.data,uv);
-        commit_dcache_range(f->motion.data,motion);discard_dcache_range(f->motion.data,motion);
+         * over planes the engine has already filled for this picture. A
+         * caller that never writes them has nothing to clean, and the
+         * engine's output is invalidated after its slices. */
+        if (!s->planes_clean) {
+            commit_dcache_range(f->y.data,y);discard_dcache_range(f->y.data,y);
+            commit_dcache_range(f->uv.data,uv);discard_dcache_range(f->uv.data,uv);
+            commit_dcache_range(f->motion.data,motion);discard_dcache_range(f->motion.data,motion);
+        }
     }
     REG(0x1200)=(REG(0x1200)&0xffc00000)|(PHYS(s->nal)>>10);
     REG(0x180c)=(REG(0x180c)&0xff800000)|(PHYS(s->nal)&1023);
@@ -314,6 +317,20 @@ again:
     REG(0x1078)=0;
     semaphore_wait(&completion,TIMEOUT_NOBLOCK);
     REG(0x1000)=1;
+    return 0;
+fail:
+    snapshot(result);decoder_close();return result;
+}
+/* The engine's completion: status, slice-error recovery and the output
+ * planes' cache lines. */
+static int complete_slice(const struct n5avc_slice *s)
+{
+    bool retry=false;
+    size_t y,uv,motion;
+    plane_bytes(s,&y,&uv,&motion);
+    const struct n5avc_frame *f=&s->frame[s->slot];
+    int result;
+again:
     result=N5AVC_TIMEOUT;
     /* sleep(0) waits for the next tick even if the IRQ has already fired.
      * A semaphore also retains a completion arriving before we block. */
@@ -331,14 +348,55 @@ again:
      * the caller decodes the picture again from its first slice. */
     if(status>1 && (status&0x7e) && !(status&~0x7fu)) {
         diagnostics.slice_errors++;diagnostics.last_error=status;
-        if(s->first_slice && !retry && core_reset()) { retry=true;goto again; }
+        if(s->first_slice && !retry && core_reset()) {
+            retry=true;
+            int rc=program_slice(s,true);
+            if(rc) return rc;
+            goto again;
+        }
         else if(!s->first_slice && core_reset()) return N5AVC_REDO;
     }
     if(status>1) { decoder_close();return N5AVC_STATUS; }
     if(retry) diagnostics.retried_ok++;
-    discard_dcache_range(f->y.data,y);discard_dcache_range(f->uv.data,uv);
+    /* a picture's output planes are invalidated once, after its last slice */
+    if(!s->more_slices) {
+        discard_dcache_range(f->y.data,y);discard_dcache_range(f->uv.data,uv);
+    }
     return 0;
 fail:
     snapshot(result);decoder_close();return result;
 }
-const struct n5avc_api nano5g_avc_api={decoder_open,decoder_decode,decoder_close,decoder_status};
+static int decoder_decode_start(const struct n5avc_slice *s)
+{
+    diagnostics.attempts++;
+    diagnostics.result=N5AVC_INVALID;
+    if (s) { diagnostics.nal_bytes=s->nal_bytes;diagnostics.header_bits=s->header_bits; }
+    if (!opened || !s || in_flight || !slice_valid(s)) return -1;
+    size_t y,uv,motion;
+    plane_bytes(s,&y,&uv,&motion);
+    unsigned used=1u<<s->slot;
+    for (unsigned i=0;s->type!=N5AVC_I && i<s->l0_count;i++) used|=1u<<s->ref_slot[0][i];
+    for (unsigned i=0;s->type==N5AVC_B && i<s->l1_count;i++) used|=1u<<s->ref_slot[1][i];
+    for(unsigned i=0;i<N5AVC_SLOTS;i++) if(used&(1u<<i)) {
+        const struct n5avc_frame *f=&s->frame[i];
+        if(!plane_valid(&f->y,y)||!plane_valid(&f->uv,uv)||!plane_valid(&f->motion,motion)) return -1;
+    }
+    int rc=program_slice(s,false);
+    if(rc) return rc;
+    in_flight=s;
+    return 0;
+}
+static int decoder_decode_wait(void)
+{
+    const struct n5avc_slice *s=in_flight;
+    in_flight=NULL;
+    if (!s || !opened) return N5AVC_INVALID;
+    return complete_slice(s);
+}
+static int decoder_decode(const struct n5avc_slice *s)
+{
+    int rc=decoder_decode_start(s);
+    return rc ? rc : decoder_decode_wait();
+}
+const struct n5avc_api nano5g_avc_api={decoder_open,decoder_decode,decoder_close,decoder_status,
+    decoder_decode_start,decoder_decode_wait};

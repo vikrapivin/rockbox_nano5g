@@ -1756,7 +1756,22 @@ target/arm/s5l8702/ipodnano5g/fwpart-debug-nano5g.c
 #endif
 #ifndef BOOTLOADER
 target/arm/s5l8702/ipodnano5g/mbx-nano5g.c
+#ifdef HAVE_HW_VIDEO_DISPLAY
+target/arm/s5l8702/ipodnano5g/scaler2d-nano5g.c
+#endif
 target/arm/s5l8702/ipodnano5g/accel-nano5g.c
+#endif
+#if defined(HAVE_HW_VIDEO_DECODER) && !defined(BOOTLOADER)
+target/arm/s5l8702/ipodnano5g/hwdec-nano5g.c
+#if (HAVE_HW_VIDEO_DECODER & VIDEO_H264)
+target/arm/s5l8702/ipodnano5g/h264-nano5g.c
+#endif
+#if (HAVE_HW_VIDEO_DECODER & VIDEO_MPEG4)
+target/arm/s5l8702/ipodnano5g/mpeg4-hwdec-nano5g.c
+#endif
+#ifdef HAVE_HW_VIDEO_DISPLAY
+target/arm/s5l8702/ipodnano5g/hwdisplay-nano5g.c
+#endif
 #endif
 #if defined(HAVE_CAMERA) && !defined(BOOTLOADER)
 target/arm/s5l8702/ipodnano5g/camera-nano5g.c

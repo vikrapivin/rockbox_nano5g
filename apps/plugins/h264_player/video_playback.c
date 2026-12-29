@@ -65,7 +65,7 @@
 #define VIDEO_MAX_LEVEL          30
 /* Samples decoded ahead of the picture output (B-frame reordering) */
 #define VIDEO_PTS_RING           32
-#ifdef IPOD_NANO4G
+#if defined(IPOD_NANO4G) || defined(IPOD_NANO5G)
 /* Presentation dropping handles high-rate input; decoding is not bounded
  * by a frame rate. */
 #define VIDEO_MAX_FPS            240
@@ -1118,8 +1118,8 @@ int video_h264_play(const char *filepath, void *buffer, size_t buffer_size)
     if (demux.format == MAKEFOURCC('m', 'p', '4', 'v'))
         vcodec = VIDEO_MPEG4;
 #endif
-#ifndef IPOD_NANO4G
-    /* The iPod 6G decoder's limits; the Nano 4G's takes every profile */
+#if !defined(IPOD_NANO4G) && !defined(IPOD_NANO5G)
+    /* The iPod 6G decoder's limits; the Nano 4G's and 5G's take every profile */
     if (vcodec == VIDEO_H264 &&
         (demux.format != MAKEFOURCC('a', 'v', 'c', '1') ||
          demux.avc_profile != 66 || demux.avc_level > VIDEO_MAX_LEVEL ||
@@ -1496,11 +1496,11 @@ int video_h264_play(const char *filepath, void *buffer, size_t buffer_size)
         if (end_of_video)
             break;
         /* A held picture; H.264 errors resume at the next IDR picture on
-         * the Nano 4G. */
+         * the Nano 4G and 5G. */
         if (decoded == 0 && vcodec == VIDEO_H264 && vdec->drain &&
             lead < VIDEO_PTS_RING - 1)
             lead++;
-#ifdef IPOD_NANO4G
+#if defined(IPOD_NANO4G) || defined(IPOD_NANO5G)
         if (decoded < 0 && vcodec != VIDEO_H264)
 #else
         if (decoded < 0)

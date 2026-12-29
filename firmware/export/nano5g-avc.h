@@ -34,8 +34,8 @@
  * size limit (the iPod OS's parsers do not limit the picture size). */
 #define N5AVC_MAX_WIDTH 720
 #define N5AVC_MAX_HEIGHT 576
-#define N5AVC_ENGINE_MAX_WIDTH 1280
-#define N5AVC_ENGINE_MAX_HEIGHT 720
+#define N5AVC_ENGINE_MAX_WIDTH 1920
+#define N5AVC_ENGINE_MAX_HEIGHT 1088
 /* DMA planes are 1 KiB aligned. Y and interleaved chroma are separate;
  * the third plane stores motion data, not a second chroma component. */
 struct n5avc_plane { void *data; size_t bytes; };
@@ -66,6 +66,11 @@ struct n5avc_slice {
     unsigned scaling;             /* upload the lists below (High profile) */
     uint8_t scaling4[6][16], scaling8[2][64]; /* raster order, fall-back resolved */
     struct n5avc_frame frame[N5AVC_SLOTS];
+    /* Both default to 0. more_slices: slices of the picture follow, so the
+     * output planes are not invalidated until the last one. planes_clean:
+     * the caller never writes the frame planes (no dirty cache line to
+     * clean) so they are not cleaned before the picture's first slice. */
+    unsigned more_slices, planes_clean;
 };
 enum n5avc_result {
     N5AVC_OK, N5AVC_INVALID = -1, N5AVC_RESET = -2,
@@ -90,6 +95,11 @@ struct n5avc_api {
     int (*decode)(const struct n5avc_slice *slice);
     void (*close)(void);
     void (*get_status)(struct n5avc_status *status);
+    /* decode() in two steps: start programs the engine and returns once it
+     * runs; the slice and its NAL unit stay unchanged until wait returns
+     * decode()'s result. At most one slice is in flight. */
+    int (*decode_start)(const struct n5avc_slice *slice);
+    int (*decode_wait)(void);
 };
 extern const struct n5avc_api nano5g_avc_api;
 #endif
