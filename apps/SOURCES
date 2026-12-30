@@ -62,9 +62,6 @@ tree.c
 tagtree.c
 #endif
 filetree.c
-#ifdef IPOD_NANO5G
-mp4video.c
-#endif
 #ifdef IPOD_ACCESSORY_PROTOCOL
 iap/iap-core.c
 iap/iap-db.c

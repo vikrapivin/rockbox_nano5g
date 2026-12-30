@@ -54,11 +54,9 @@ static void read_config_init(int fd) INIT_ATTR;
 static const char* inbuilt_audio_filetypes[] = {
     "mp3", "mp2", "mpa", "mp1", "ogg", "oga", "wma", "wmv", "asf", "wav",
     "flac", "ac3", "a52", "mpc", "wv", "m4a", "m4b",
-#if !defined(HAVE_HW_VIDEO_DECODER) || defined(IPOD_NANO5G)
+#ifndef HAVE_HW_VIDEO_DECODER
     /* With a hardware video decoder .mp4 opens the video player, which
-     * passes files without a video track back to audio playback. On the
-     * nano 5G it stays an audio type and the file browser sends an .mp4
-     * with a video track to the video player. */
+     * passes files without a video track back to audio playback. */
     "mp4",
 #endif
     "mod", "mpga",
