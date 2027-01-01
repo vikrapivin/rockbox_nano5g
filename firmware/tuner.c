@@ -85,6 +85,12 @@ void tuner_init(void)
                         si4700_get,
                         si4700_init())
     #endif
+    #if (CONFIG_TUNER & SI473X)
+        TUNER_TYPE_CASE(SI473X,
+                        si473x_set,
+                        si473x_get,
+                        si473x_init())
+    #endif
     #if (CONFIG_TUNER & RDA5802)
         TUNER_TYPE_CASE(RDA5802,
                         rda5802_set,

@@ -277,7 +277,7 @@ static void mixer_start_pcm(void)
         pcm_play_stop_int();
     }
 
-#if defined(HAVE_RECORDING)
+#if defined(HAVE_RECORDING) && !defined(HAVE_PCM_FULL_DUPLEX)
     if (pcm_is_recording())
         return;
 #endif

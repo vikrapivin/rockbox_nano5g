@@ -21,6 +21,9 @@
 #include "cpu.h"
 #include "audio.h"
 #include "sound.h"
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+#include "fmradio-nano5g.h"
+#endif
 
 
 #if INPUT_SRC_CAPS != 0
@@ -54,6 +57,16 @@ void audio_input_mux(int source, unsigned flags)
 #endif
         break;
 
+#if (INPUT_SRC_CAPS & SRC_CAP_FMRADIO)
+        case AUDIO_SRC_FMRADIO:         /* digital: captured on I2S1 */
+            if (source != last_source)
+            {
+                audiohw_set_monitor(false);
+                audiohw_disable_recording();
+            }
+        break;
+#endif
+
 #ifdef HAVE_MIC_REC
         case AUDIO_SRC_MIC:             /* recording only */
             if (source != last_source
@@ -85,6 +98,9 @@ void audio_input_mux(int source, unsigned flags)
     last_source = source;
 #ifdef IPOD_NANO5G
     last_builtin = builtin;
+#endif
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+    fmradio_nano5g_input(source, flags);
 #endif
 } /* audio_input_mux */
 #endif /* INPUT_SRC_CAPS != 0 */

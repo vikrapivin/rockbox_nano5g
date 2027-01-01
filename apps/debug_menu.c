@@ -2368,6 +2368,31 @@ static int radio_callback(int btn, struct gui_synclist *lists)
         }
     }
 #endif /* SI4700 */
+#if (CONFIG_TUNER & SI473X)
+    IF_TUNER_TYPE(SI473X)
+    {
+        struct si473x_dbg_info nfo;
+        si473x_dbg_info(&nfo);
+        simplelist_setline("Si47xx:");
+        simplelist_addline("part Si47%02d fw %c.%c rev %c",
+            nfo.rev[0], nfo.rev[1], nfo.rev[2], nfo.rev[7]);
+        simplelist_addline("patch %02X%02X comp %c.%c",
+            nfo.rev[3], nfo.rev[4], nfo.rev[5], nfo.rev[6]);
+        simplelist_addline("DCLK %u kHz, %u Hz",
+            (unsigned)nfo.dclk_khz, (unsigned)nfo.sample_rate);
+        simplelist_addline("tune %02X %02X %u.%02u MHz",
+            nfo.tune[0], nfo.tune[1],
+            ((nfo.tune[2] << 8) | nfo.tune[3]) / 100,
+            ((nfo.tune[2] << 8) | nfo.tune[3]) % 100);
+        simplelist_addline("RSSI %u dBuV SNR %u dB",
+            nfo.rsq[4], nfo.rsq[5]);
+        simplelist_addline("pilot %d blend %u%% valid %d",
+            nfo.rsq[3] >> 7, nfo.rsq[3] & 0x7f, nfo.rsq[2] & 1);
+        simplelist_addline("audio blocks %lu slips %lu peak %u",
+            (unsigned long)nfo.audio_blocks, (unsigned long)nfo.audio_slips,
+            (unsigned)nfo.audio_peak);
+    }
+#endif /* SI473X */
 #if (CONFIG_TUNER & RDA5802)
     IF_TUNER_TYPE(RDA5802)
     {

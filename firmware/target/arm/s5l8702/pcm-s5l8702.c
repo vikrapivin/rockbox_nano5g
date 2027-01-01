@@ -34,6 +34,12 @@
 #ifdef IPOD_NANO5G
 #include "cscodec.h"
 #endif
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+#include "fmradio-nano5g.h"
+#define FM_REC (fmradio_nano5g_rec_source())
+#else
+#define FM_REC false
+#endif
 
 /* The nano 5G codec is wired to I2S2, not the classic's I2S0. */
 #ifdef IPOD_NANO5G
@@ -246,6 +252,10 @@ static void sink_set_freq(uint16_t freq)
     PCM_CLKDIV = dividers[freq];
     cscodec_clock(true);
     audiohw_set_frequency(freq);
+#if CONFIG_TUNER
+    /* the radio's capture follows the output rate */
+    fmradio_nano5g_output_rate_changed();
+#endif
 #else
 #if CONFIG_CPU != S5L8720
 #ifdef HAVE_CS42L55
@@ -447,19 +457,34 @@ static void dma_rec_callback(void *cb_data)
 void pcm_rec_lock(void)
 {
     if ((rec_locked++ == 0) && pcm_rec_initialized)
+    {
         dmac_ch_lock_int(&dma_rec_ch);
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+        fmradio_nano5g_rec_lock();
+#endif
+    }
 }
 
 void pcm_rec_unlock(void)
 {
     if ((--rec_locked == 0) && pcm_rec_initialized)
+    {
         dmac_ch_unlock_int(&dma_rec_ch);
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+        fmradio_nano5g_rec_unlock();
+#endif
+    }
 }
 
 void pcm_rec_dma_stop(void)
 {
     if (!pcm_rec_initialized)
         return;
+
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+    /* the radio records from I2S1 instead */
+    fmradio_nano5g_rec_stop();
+#endif
 
     dmac_ch_stop(&dma_rec_ch);
 
@@ -471,6 +496,14 @@ void pcm_rec_dma_start(void *addr, size_t size)
     SIZE_PANIC(size);
 
     pcm_rec_dma_stop();
+
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+    if (FM_REC)
+    {
+        fmradio_nano5g_rec_start(addr, size);
+        return;
+    }
+#endif
 
     rec_dma_addr = addr;
     rec_dma_size = size;
@@ -511,6 +544,11 @@ void pcm_rec_dma_init(void)
 const void * pcm_rec_dma_get_peak_buffer(void)
 {
     void *dstaddr;
+
+#if defined(IPOD_NANO5G) && CONFIG_TUNER
+    if (FM_REC)
+        return fmradio_nano5g_rec_peak_buffer();
+#endif
 
     pcm_rec_lock();
 

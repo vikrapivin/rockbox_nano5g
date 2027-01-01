@@ -519,6 +519,9 @@ drivers/tuner/tea5767.c
 #if (CONFIG_TUNER & SI4700)
 drivers/tuner/si4700.c
 #endif /* (CONFIG_TUNER & SI4700) */
+#if (CONFIG_TUNER & SI473X)
+drivers/tuner/si473x.c
+#endif /* (CONFIG_TUNER & SI473X) */
 #if (CONFIG_TUNER & IPOD_REMOTE_TUNER)
 drivers/tuner/ipod_remote_tuner.c
 #endif /* (CONFIG_TUNER & IPOD_REMOTE_TUNER) */
@@ -1752,6 +1755,9 @@ target/arm/s5l8702/ipodnano5g/fwpart-nano5g.c
 #ifndef BOOTLOADER
 target/arm/s5l8702/ipodnano4g/audio-nano4g.c
 target/arm/s5l8702/ipodnano5g/cscodec-nano5g.c
+#if CONFIG_TUNER
+target/arm/s5l8702/ipodnano5g/fmradio-nano5g.c
+#endif
 target/arm/s5l8702/ipodnano5g/fwpart-debug-nano5g.c
 #endif
 #ifndef BOOTLOADER

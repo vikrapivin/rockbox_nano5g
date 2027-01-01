@@ -130,6 +130,11 @@ extern int (*tuner_get)(int setting);
 #include "si4700.h"
 #endif
 
+/* Silicon Labs Si47xx with the command interface */
+#if (CONFIG_TUNER & SI473X)
+#include "si473x.h"
+#endif
+
 /* RDA micro RDA5802 */
 #if (CONFIG_TUNER & RDA5802)
 #include "rda5802.h"

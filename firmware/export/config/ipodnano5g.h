@@ -33,7 +33,7 @@
 
 /* Define bitmask of input sources - recordable bitmask can be defined
    explicitly if different */
-#define INPUT_SRC_CAPS (SRC_CAP_MIC | SRC_CAP_LINEIN)
+#define INPUT_SRC_CAPS (SRC_CAP_MIC | SRC_CAP_LINEIN | SRC_CAP_FMRADIO)
 
 /* define the bitmask of hardware sample rates */
 #define HW_SAMPR_CAPS   (SAMPR_CAP_44 | SAMPR_CAP_22 | SAMPR_CAP_11 \
@@ -239,10 +239,16 @@
 /* define this if the hardware can be powered off while charging */
 #define HAVE_POWEROFF_WHILE_CHARGING
 
-/* Define Apple remote tuner */
-//#define CONFIG_TUNER IPOD_REMOTE_TUNER
-//#define HAVE_RDS_CAP
-//#define CONFIG_RDS RDS_CFG_PUSH
+/* Built-in FM receiver: Si47xx with digital audio output into I2S1 */
+#define CONFIG_TUNER SI473X
+#define SI473X_BUILT_IN
+#define HAVE_RDS_CAP
+#define CONFIG_RDS (RDS_CFG_PROCESS | RDS_CFG_POLL)
+#define CONFIG_RDS_POLL_TICKS 4
+
+/* The radio arrives on I2S1 and plays out on I2S2, so playback runs while
+ * recording */
+#define HAVE_PCM_FULL_DUPLEX
 
 /* The exact type of CPU */
 #define CONFIG_CPU S5L8730
@@ -272,9 +278,6 @@
 
 // TODO: no piezo driver for this model (the nano 4G has one)
 //#define HAVE_HARDWARE_CLICK
-
-/* Define this for FM radio input available */
-#define HAVE_FMRADIO_IN
 
 /* Still camera: OmniVision sensor behind the S5L8730 camera interface
  * (firmware/export/camera.h, plugin "photo") */

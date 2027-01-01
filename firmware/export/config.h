@@ -99,6 +99,7 @@
 #define STFM1000   0x100 /* Sigmatel */
 #define LV24230LP  0x200 /* Sanyo */
 #define RBVP_TUNER 0x400 /* Rockbox virtual platform */
+#define SI473X     0x800 /* Silicon Labs, command interface */
 
 /* CONFIG_CPU */
 #define MCF5249      5249

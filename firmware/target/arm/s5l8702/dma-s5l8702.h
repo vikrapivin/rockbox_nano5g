@@ -134,5 +134,6 @@ extern struct dmac s5l8702_dmac1;
 
 /* proto */
 void dma_init(void);
+void dma_init_ctrl(struct dmac* dmac, int irq, int clockgate, int onoff);
 
 #endif /* _DMA_S5l8702_H */
